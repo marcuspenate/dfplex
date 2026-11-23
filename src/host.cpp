@@ -32,6 +32,7 @@
 #include "df/gamest.h"
 #include "df/minimapst.h"
 #include "df/global_objects.h"
+#include "df/plotinfost.h"
 #include "df/renderer_2d.h"
 #include "df/options_context_type.h"
 #include "df/options_interfacest.h"
@@ -128,6 +129,7 @@ struct Conn {
                                       // input a frame or two later, e.g. a panel's contents)
     uint64_t board_seen = 0; // HUD revision in this player's last frame
     bool typing = false;     // their chat box is open (the HUD shows them more history)
+    std::string banner_sent; // host-away banner this client shows (N_BANNER), "" = none
     Steer steer;             // /follow, /goto
     std::string focus; // DF focus string of this player's view, as of their last pass
     presence::Cursor cursor; // last known map cursor (drawn in everyone else's view)
@@ -509,6 +511,39 @@ void handle(const httplib::Request &req, httplib::ws::WebSocket &ws) {
               " KB sent, " + std::to_string(c->inputs_rx.load()) + " inputs received)");
     // The simulation thread removes the connection (after destroying its UI state with DF's
     // destructor, which must not run on this thread).
+}
+
+// ---- the host away from the fortress view -------------------------------------------------
+
+// Why players' views are frozen right now ("" when the host is in the fortress view): their
+// frames are rendered inside the host's fortress screen, so a world map, a save or the title
+// screen on the host stops them. Shown to players as a banner over their last frame.
+std::string host_away_reason() {
+    if (!DFHack::World::isFortressMode() || !DFHack::Core::getInstance().isMapLoaded())
+        return "The host has no fortress loaded right now; you will be back in when they load one.";
+    // a save (autosave, quicksave) is requested now and runs within the next frames, blocking
+    // the game -- and this update -- until done: say so before it starts
+    if (df::global::plotinfo && df::global::plotinfo->main.autosave_request)
+        return "The host is saving the game...";
+    auto *top = DFHack::Gui::getDFViewscreen(true);
+    if (df::viewscreen_dwarfmodest::_identity.is_direct_instance(top))
+        return {};
+    auto fs = DFHack::Gui::getFocusStrings(top);
+    std::string f = fs.empty() ? std::string() : fs.front();
+    if (f.find("world") != std::string::npos)
+        return "The host is looking at the world map; your view continues when they are back.";
+    if (f.find("save") != std::string::npos || f.find("load") != std::string::npos)
+        return "The host is saving the game...";
+    return "The host is in another screen (" + f + "); your view continues when they are back.";
+}
+
+void send_banner(Conn &c, const std::string &text) {
+    if (c.banner_sent == text)
+        return;
+    c.banner_sent = text;
+    proto::Writer w(proto::S_NOTICE);
+    w.put(uint8_t(proto::N_BANNER)).str(text);
+    push_msg(c, std::move(w.data()));
 }
 
 // ---- chat ------------------------------------------------------------------------------
@@ -1820,7 +1855,15 @@ void update() {
         serve_textures(*c);
     }
 
-    // Players without their own UI state yet (no fortress loaded) watch the host's screen.
+    {
+        std::string away = host_away_reason();
+        for (auto &c : cs)
+            send_banner(*c, away);
+    }
+
+    // Players without their own UI state yet (no fortress loaded) watch the host's screen --
+    // unless their client draws at its own size (F_LAYOUT): it would skip host-sized frames,
+    // so it keeps its last frame under the banner instead.
     static Clock::time_point last_capture;
     if (now - last_capture < kFrameInterval)
         return;
@@ -1828,6 +1871,13 @@ void update() {
     for (auto &c : cs) {
         if (!c->ui.empty())
             continue;
+        {
+            std::lock_guard<std::mutex> lk(c->mu);
+            if (c->wanted_layout) {
+                c->inputs.clear();
+                continue;
+            }
+        }
         if (!f) {
             f = std::make_shared<std::vector<uint8_t>>();
             frame::capture(*f);

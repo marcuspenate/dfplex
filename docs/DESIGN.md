@@ -326,3 +326,12 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      player. A hook on viewscreen_dwarfmodest::logic hides the host's help guide (only that
      context) from DF while the game logic runs when players are connected. Verified: ticks
      advance with the host's help open; it still shows and closes normally.
+   - Host away from the fortress view: players' frames are rendered inside the host's
+     fortress screen, so a world map, a save or the title screen on the host freezes them. The
+     host now says why in a banner over their last frame (N_BANNER, cleared on return): world
+     map, "saving" (from plotinfo.main.autosave_request -- the save itself blocks the game
+     and plugin_onupdate inside the fortress screen, so it is announced when requested), no
+     fortress loaded. Clients that draw at their own size no longer get the host-sized title
+     screen frames they would skip anyway. Verified 2026-11-23 with two players: world map
+     and back; quicksave (state kept); save and return to title (players' states dropped,
+     banner), reload (both players back in automatically, fresh menus).

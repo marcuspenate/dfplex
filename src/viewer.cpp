@@ -148,7 +148,8 @@ public:
         }
         auto f = src_->latest_frame();
         if (!f) {
-            message(src_->status());
+            auto b = src_->banner();
+            message(b.empty() ? src_->status() : b);
             return;
         }
         // The map must know the host's texture base before any texture is added (reset()
