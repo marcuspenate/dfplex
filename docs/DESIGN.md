@@ -284,3 +284,11 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      F_CHAT in S_WELCOME. Lines starting with / are commands (/who, /help). Chat is logged in
      the host's event log. `dfplex chat [TEXT]` from the console. Text is printable ASCII
      (DF's font is CP437).
+   - Pings: Ctrl-X (DF's CUSTOM_CTRL_X, otherwise unused) marks the tile under the mouse (or
+     the middle of the view) for 10 s: a ring of markers in the marker's color with
+     "name: here!" in every view on that z-level, a dot on everyone's minimap, and a HUD line.
+     Players' Ctrl-X is caught by the host in their input stream, so any client can ping.
+   - Camera: `/follow NAME` keeps your view centered on theirs (z-level included) until you
+     move your view yourself (the camera differs from where dfplex left it) or they leave;
+     `/goto NAME` and `/goto ping` jump once. Applied with the follower's state live, before
+     their input (clicks hit what they see) and before their render.

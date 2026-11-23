@@ -36,7 +36,9 @@
 #include "df/options_context_type.h"
 #include "df/options_interfacest.h"
 #include "df/graphic.h"
+#include "df/graphic_viewportst.h"
 #include "df/interface_key.h"
+#include "df/world.h"
 #include "df/viewscreen.h"
 #include "df/viewscreen_dwarfmodest.h"
 
@@ -74,6 +76,14 @@ constexpr auto kFrameInterval = std::chrono::milliseconds(33); // ~30 fps cap
 constexpr size_t kMaxTexturesPerUpdate = 512;
 constexpr size_t kMaxQueuedInputs = 256;
 constexpr int32_t kMinZoom = 64, kMaxZoom = 256, kZoomStep = 32; // DF's map zoom range (measured)
+
+// Where a participant's camera is being steered: following someone, or one jump (/goto).
+struct Steer {
+    int follow = -1; // participant id followed (0 = host); -1: none
+    std::string follow_name;
+    std::optional<std::array<int32_t, 3>> jump; // center the view on this tile once
+    std::array<int32_t, 3> set_at{-30000, -30000, -30000}; // camera as dfplex last left it
+};
 
 struct Conn {
     int id = 0;
@@ -118,6 +128,7 @@ struct Conn {
                                       // input a frame or two later, e.g. a panel's contents)
     uint64_t board_seen = 0; // HUD revision in this player's last frame
     bool typing = false;     // their chat box is open (the HUD shows them more history)
+    Steer steer;             // /follow, /goto
     std::string focus; // DF focus string of this player's view, as of their last pass
     presence::Cursor cursor; // last known map cursor (drawn in everyone else's view)
     uivalid::Refs refs;     // game objects this player's stashed state refers to (by id)
@@ -161,6 +172,14 @@ bool g_pause_seen = false;      // pause flag after the last change dfplex accou
 bool g_feeding_player = false;  // a player's input is being fed (the host's feed hook ignores it)
 hud::Board g_board;
 bool g_host_typing = false; // the host's chat box is open
+Steer g_host_steer;
+struct ActivePing {
+    presence::Ping p;
+    Clock::time_point at;
+};
+std::vector<ActivePing> g_pings;            // shown for kPingTime
+std::optional<presence::Ping> g_last_ping;  // for /goto ping
+constexpr auto kPingTime = std::chrono::seconds(10);
 DFHack::Plugin *g_plugin = nullptr;
 
 std::unique_ptr<httplib::Server> g_server;
@@ -495,6 +514,85 @@ void handle(const httplib::Request &req, httplib::ws::WebSocket &ws) {
 
 std::vector<hud::Participant> participants();
 
+// The camera steering of participant `id` (0 = host), or null.
+Steer *steer_of(int id);
+presence::Cursor camera_of(int id, bool &found);
+
+// Ctrl-X: participant `by` marks the tile under their mouse (or the middle of their view).
+void make_ping(int by, const std::string &name, const presence::Cursor &cur) {
+    presence::Ping p;
+    p.by = p.color = by;
+    p.name = name;
+    if (cur.valid) {
+        p.x = cur.x;
+        p.y = cur.y;
+        p.z = cur.z;
+    } else {
+        p.x = cur.cam_x + cur.cam_w / 2;
+        p.y = cur.cam_y + cur.cam_h / 2;
+        p.z = cur.cam_z;
+    }
+    g_pings.erase(std::remove_if(g_pings.begin(), g_pings.end(), [&](const ActivePing &a) { return a.p.by == by; }),
+                  g_pings.end());
+    g_pings.push_back({p, Clock::now()});
+    g_last_ping = p;
+    g_board.announce(name + " marked a spot. /goto ping to look");
+}
+
+std::vector<presence::Ping> live_pings(Clock::time_point now) {
+    g_pings.erase(std::remove_if(g_pings.begin(), g_pings.end(), [&](const ActivePing &a) { return now - a.at > kPingTime; }),
+                  g_pings.end());
+    std::vector<presence::Ping> v;
+    for (auto &a : g_pings)
+        v.push_back(a.p);
+    return v;
+}
+
+// Centers the live view on a map tile (the live participant's own view size).
+void center_camera(int32_t x, int32_t y, int32_t z) {
+    auto *vp = gps->main_viewport;
+    auto *world = df::global::world;
+    if (!vp || !world)
+        return;
+    int32_t w = vp->dim_x, h = vp->dim_y;
+    int32_t nx = std::clamp(x - w / 2, 0, std::max(0, world->map.x_count - w));
+    int32_t ny = std::clamp(y - h / 2, 0, std::max(0, world->map.y_count - h));
+    int32_t nz = std::clamp(z, 0, std::max(0, world->map.z_count - 1));
+    if (nz != *df::global::window_z) {
+        df::global::game->minimap.mustmake = 1; // the minimap shows one z-level
+        df::global::game->minimap.update = 1;
+    }
+    *df::global::window_x = nx;
+    *df::global::window_y = ny;
+    *df::global::window_z = nz;
+}
+
+// With participant `self`'s state live: follows / jumps as asked. Following stops when they
+// move their camera themselves, or the one followed leaves.
+void steer_camera(Steer &s, int self) {
+    if (s.follow < 0 && !s.jump)
+        return;
+    std::array<int32_t, 3> cur{*df::global::window_x, *df::global::window_y, *df::global::window_z};
+    if (s.jump) {
+        center_camera((*s.jump)[0], (*s.jump)[1], (*s.jump)[2]);
+        s.jump.reset();
+    } else if (s.set_at[0] != -30000 && cur != s.set_at) {
+        g_board.notify(self, "Stopped following " + s.follow_name + " (you moved your view).");
+        s.follow = -1;
+        return;
+    } else {
+        bool found = false;
+        auto t = camera_of(s.follow, found);
+        if (!found || !t.cam_valid) {
+            g_board.notify(self, "Stopped following " + s.follow_name + " (they left).");
+            s.follow = -1;
+            return;
+        }
+        center_camera(t.cam_x + t.cam_w / 2, t.cam_y + t.cam_h / 2, t.cam_z);
+    }
+    s.set_at = {*df::global::window_x, *df::global::window_y, *df::global::window_z};
+}
+
 // A line typed by participant `from` (simulation thread): chat for everyone, or a /command.
 void handle_chat(const hud::Participant &from, std::string text) {
     auto b = text.find_first_not_of(' ');
@@ -506,15 +604,54 @@ void handle_chat(const hud::Participant &from, std::string text) {
         log_event("chat " + from.name + ": " + text);
         return;
     }
-    std::string cmd = text.substr(1, text.find(' ') == std::string::npos ? std::string::npos : text.find(' ') - 1);
-    cmd = lower(cmd);
+    auto sp = text.find(' ');
+    std::string cmd = lower(text.substr(1, sp == std::string::npos ? std::string::npos : sp - 1));
+    std::string arg = sp == std::string::npos ? std::string() : text.substr(text.find_first_not_of(' ', sp) == std::string::npos ? text.size() : text.find_first_not_of(' ', sp));
+    auto find = [&](const std::string &name) -> std::optional<hud::Participant> {
+        for (auto &p : participants())
+            if (lower(p.name) == lower(name))
+                return p;
+        return std::nullopt;
+    };
+    Steer *steer = steer_of(from.id);
     if (cmd == "who") {
         std::string list;
         for (auto &p : participants())
             list += (list.empty() ? "" : ", ") + p.name + (p.id ? " (#" + std::to_string(p.id) + ")" : "");
         g_board.notify(from.id, "Playing: " + list + ". Pause policy: " + pausepolicy::name(g_pause.policy()) + ".");
     } else if (cmd == "help") {
-        g_board.notify(from.id, "Chat: Ctrl-T, Enter sends, Esc cancels. Commands: /who /help");
+        g_board.notify(from.id, "Ctrl-T chat, Ctrl-X mark a spot. /who, /follow NAME, /unfollow, /goto NAME, /goto ping");
+    } else if (cmd == "follow" && steer) {
+        auto t = find(arg);
+        if (!t)
+            g_board.notify(from.id, "Nobody called '" + arg + "' is playing (/who).");
+        else if (t->id == from.id)
+            g_board.notify(from.id, "You can't follow yourself.");
+        else {
+            steer->follow = t->id;
+            steer->follow_name = t->name;
+            steer->set_at = {-30000, -30000, -30000};
+            g_board.notify(from.id, "Following " + t->name + "'s view. Move your view or /unfollow to stop.");
+        }
+    } else if (cmd == "unfollow" && steer) {
+        if (steer->follow >= 0)
+            g_board.notify(from.id, "Stopped following " + steer->follow_name + ".");
+        steer->follow = -1;
+    } else if (cmd == "goto" && steer) {
+        if (lower(arg) == "ping") {
+            if (g_last_ping)
+                steer->jump = std::array<int32_t, 3>{g_last_ping->x, g_last_ping->y, g_last_ping->z};
+            else
+                g_board.notify(from.id, "Nobody has marked a spot yet (Ctrl-X).");
+        } else if (auto t = find(arg)) {
+            bool found = false;
+            auto c = camera_of(t->id, found);
+            if (found && c.cam_valid)
+                steer->jump = std::array<int32_t, 3>{c.cam_x + c.cam_w / 2, c.cam_y + c.cam_h / 2, c.cam_z};
+        } else {
+            g_board.notify(from.id, "/goto NAME or /goto ping");
+        }
+        steer->follow = -1;
     } else {
         g_board.notify(from.id, "Unknown command /" + cmd + " (/help lists them)");
     }
@@ -526,7 +663,8 @@ bool blocked_for_players(df::interface_key k) {
     using K = df::interface_key;
     // zoom is global (and reallocates the map viewports, breaking every client's frame size);
     // the world map pushes a screen that everyone would share
-    return k == K::ZOOM_IN || k == K::ZOOM_OUT || k == K::D_WORLD;
+    // (Ctrl-X marks a spot instead: dfplex's)
+    return k == K::ZOOM_IN || k == K::ZOOM_OUT || k == K::D_WORLD || k == K::CUSTOM_CTRL_X;
 }
 
 void remember_mouse(Conn::Mouse &m, const proto::Input &in) {
@@ -568,6 +706,8 @@ void feed_input(df::viewscreen *screen, Conn &c, const proto::Input &in) {
     }
     remember_mouse(m, in);
     apply_mouse(m);
+    if (std::find(in.keys.begin(), in.keys.end(), int32_t(df::interface_key::CUSTOM_CTRL_X)) != in.keys.end())
+        make_ping(c.id, c.name, presence::current(c.id, c.name, c.id));
     enabler->mouse_lbut = in.lbut;
     enabler->mouse_rbut = in.rbut;
     enabler->mouse_mbut = in.mbut;
@@ -730,6 +870,29 @@ void clear_focus_cache() {
 }
 
 presence::Cursor g_host_cursor; // the host's cursor this frame (simulation thread)
+
+Steer *steer_of(int id) {
+    if (id == 0)
+        return &g_host_steer;
+    for (auto &c : conns())
+        if (c->id == id)
+            return &c->steer;
+    return nullptr;
+}
+
+presence::Cursor camera_of(int id, bool &found) {
+    found = false;
+    if (id == 0) {
+        found = g_host_cursor.cam_valid;
+        return g_host_cursor;
+    }
+    for (auto &c : conns())
+        if (c->id == id && !c->ui.empty()) {
+            found = true;
+            return c->cursor;
+        }
+    return {};
+}
 
 // Everyone in the game, for the HUD: the host, then players with their own view.
 std::vector<hud::Participant> participants();
@@ -946,6 +1109,7 @@ void apply_player_inputs() {
         clear_focus_cache();
         if (auto fixed = uivalid::repair(c->refs); !fixed.empty())
             c->last_repair = fixed;
+        steer_camera(c->steer, c->id); // clicks hit what they see
         for (auto &i : in) {
             feed_input(dm, *c, i);
             block_host_only_menus(*c);
@@ -1019,6 +1183,7 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
         if (auto fixed = uivalid::repair(c->refs); !fixed.empty())
             c->last_repair = fixed;
         apply_mouse(c->mouse); // for hover highlighting in the render
+        steer_camera(c->steer, c->id);
         c->cursor = presence::current(c->id, c->name, c->id);
         {
             auto fs = DFHack::Gui::getFocusStrings(dm);
@@ -1034,6 +1199,7 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
             dm->widgets.render(curtick);
             presence::draw_others(all_cursors(), c->id);
             presence::draw_minimap_boxes(all_cursors(), c->id, false);
+            presence::draw_pings(live_pings(now), false);
             g_board.draw(participants(), g_pause.describe(*df::global::pause_state), c->id, c->typing, now);
             c->board_seen = g_board.revision();
             auto f = std::make_shared<std::vector<uint8_t>>();
@@ -1097,6 +1263,7 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
                     v.push_back(c->cursor);
             presence::draw_others(v, 0);
             presence::draw_minimap_boxes(v, 0, true);
+            presence::draw_pings(live_pings(Clock::now()), true);
             if (!v.empty() || !conns().empty())
                 g_board.draw(participants(), g_pause.describe(*df::global::pause_state), 0, g_host_typing,
                              Clock::now());
@@ -1106,6 +1273,10 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
     DEFINE_VMETHOD_INTERPOSE(void, feed, (std::set<df::interface_key> * input)) {
         if (g_feeding_player || !g_running) {
             INTERPOSE_NEXT(feed)(input);
+            return;
+        }
+        if (input->count(df::interface_key::CUSTOM_CTRL_X)) { // Ctrl-X: mark a spot
+            make_ping(0, "host", presence::current(0, "host", 0));
             return;
         }
         if (input->count(df::interface_key::CUSTOM_CTRL_T)) { // Ctrl-T: the host's chat box
@@ -1505,6 +1676,8 @@ void update() {
             g_board.notify(0, notice);
         g_pause_seen = *df::global::pause_state;
     }
+    if (DFHack::World::isFortressMode() && DFHack::Core::getInstance().isMapLoaded())
+        steer_camera(g_host_steer, 0); // the host's own /follow, /goto (its state is live here)
     auto cs = conns();
     if (cs.empty())
         return;

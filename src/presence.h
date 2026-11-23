@@ -35,4 +35,15 @@ void draw_minimap_boxes(const std::vector<Cursor> &all, int self_id, bool for_ho
 // inside the view.
 void draw_others(const std::vector<Cursor> &all, int self_id);
 
+// "Look here": a map tile someone marked (Ctrl-X), shown to everyone for a few seconds.
+struct Ping {
+    int by = 0;           // participant id
+    std::string name;
+    int color = 0;
+    int32_t x = 0, y = 0, z = 0;
+};
+// Paints the pings on the live camera's z-level that are in view (a marker ringed by four
+// more, and "name: here") and a dot for every ping on the minimap.
+void draw_pings(const std::vector<Ping> &pings, bool for_host_window);
+
 } // namespace dfplex::presence

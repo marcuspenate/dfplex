@@ -104,6 +104,54 @@ void draw_others(const std::vector<Cursor> &all, int self_id) {
     }
 }
 
+void draw_pings(const std::vector<Ping> &pings, bool for_host_window) {
+    auto *vp = gps->main_viewport;
+    int32_t t = map_tile_px();
+    if (pings.empty() || !vp || t <= 0 || gps->tile_pixel_x <= 0 || gps->tile_pixel_y <= 0)
+        return;
+    for (auto &p : pings) {
+        if (p.z != *df::global::window_z)
+            continue;
+        int vx = p.x - *df::global::window_x, vy = p.y - *df::global::window_y;
+        DFHack::Screen::Pen marker(char(0), int8_t(0), int8_t(0), int(marker_texpos(p.color)));
+        const int ring[5][2] = {{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (auto &d : ring) {
+            int x = vx + d[0], y = vy + d[1];
+            if (x >= 0 && y >= 0 && x < vp->dim_x && y < vp->dim_y)
+                DFHack::Screen::paintTile(marker, x, y, true);
+        }
+        if (vx < 0 || vy < 0 || vx >= vp->dim_x || vy >= vp->dim_y)
+            continue;
+        int sx = (vx + 2) * t / gps->tile_pixel_x, sy = vy * t / gps->tile_pixel_y;
+        DFHack::Screen::paintString(DFHack::Screen::Pen(' ', DFHack::COLOR_BLACK, int8_t(label_color(p.color) & 7)),
+                                    sx, sy, " " + p.name + ": here! ");
+    }
+    // minimap: a dot in the pinger's color
+    auto *game = df::global::game;
+    auto *world = df::global::world;
+    long tp = game->minimap.texpos;
+    if (tp <= 0 || tp >= (long)enabler->textures.raws.size())
+        return;
+    auto *surf = static_cast<SDL_Surface *>(enabler->textures.raws[tp]);
+    int mx = world->map.x_count, my = world->map.y_count;
+    if (!surf || !surf->pixels || surf->format->format != SDL_PIXELFORMAT_ABGR8888 || mx <= 0 || my <= 0)
+        return;
+    double s = double(std::min(surf->w, surf->h)) / std::max(mx, my);
+    for (auto &p : pings) {
+        auto c = kPalette[size_t(p.color) % kPalette.size()];
+        int cx = int(p.x * s), cy = int(p.y * s);
+        for (int y = cy - 2; y <= cy + 2; ++y)
+            for (int x = cx - 2; x <= cx + 2; ++x) {
+                if (x < 0 || y < 0 || x >= surf->w || y >= surf->h)
+                    continue;
+                auto *px = static_cast<uint8_t *>(surf->pixels) + size_t(y) * surf->pitch + size_t(x) * 4;
+                px[0] = c.r; px[1] = c.g; px[2] = c.b; px[3] = 255;
+            }
+    }
+    if (for_host_window && enabler->renderer)
+        enabler->renderer->clean_cached_tile(int32_t(tp), 1, 1, 1, 0, 0, 0, 1 | 4);
+}
+
 void draw_minimap_boxes(const std::vector<Cursor> &all, int self_id, bool for_host_window) {
     auto *game = df::global::game;
     auto *world = df::global::world;
