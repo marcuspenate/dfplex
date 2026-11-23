@@ -246,7 +246,7 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      in a burst without disturbing the host. Host ~48 gfps alone, 46 with one player, 40 with
      two (one extra DF render per player per frame).
    TODO: Windows host support, packaging/installing into the user's Steam DF, upstream
-   the DFHack export, help popups opened by the host pause everyone (DF behavior).
+   the DFHack export.
 5. **Multiplayer experience** -- in progress (2026-11-23).
    - Sessions. A player is their name (case-insensitive; printable ASCII, 24 chars; "host" is
      reserved). When a connection closes, the player's UI state is *parked* (screen set freed)
@@ -317,3 +317,12 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      the same object open each get a HUD warning "tester also has this stockpile open". DF is
      last-write-wins; this only makes it visible. Verified with a work order's conditions open
      on host and p3 (each warned, tester not).
+   - Popups (measured 2026-11-23): DF's popup announcements live in world.status.popups and
+     are drawn from there, so every participant sees them and anyone's "Okay" dismisses them
+     for all -- shared on purpose. First-time help boxes (e.g. Work orders) and DF's help
+     guide are per player (their main_interface) and never stop the game when a player opens
+     them. DF does stop the game while the *live* interface has its options screen open,
+     which while the game runs is the host's: so the host reading the help guide froze every
+     player. A hook on viewscreen_dwarfmodest::logic hides the host's help guide (only that
+     context) from DF while the game logic runs when players are connected. Verified: ticks
+     advance with the host's help open; it still shows and closes normally.

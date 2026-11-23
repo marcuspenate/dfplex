@@ -1318,6 +1318,20 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
                              g_host_typing, Clock::now());
         }
     }
+    // DF stops the game while the live interface has its options screen open -- the host's,
+    // whose state is live while the game runs. A player's help screen (their own state) never
+    // stops anyone; with players connected the host's help guide does not either: it is
+    // hidden from DF while the game itself advances.
+    DEFINE_VMETHOD_INTERPOSE(void, logic, ()) {
+        auto &opt = df::global::game->main_interface.options;
+        bool hide = g_running && opt.open && opt.context == df::options_context_type::MAIN_DWARF_HELP &&
+                    !conns().empty();
+        if (hide)
+            opt.open = false;
+        INTERPOSE_NEXT(logic)();
+        if (hide && opt.context == df::options_context_type::MAIN_DWARF_HELP)
+            opt.open = true;
+    }
     // The host's own input: DF toggles the pause flag inside feed (key or pause button).
     DEFINE_VMETHOD_INTERPOSE(void, feed, (std::set<df::interface_key> * input)) {
         if (g_feeding_player || !g_running) {
@@ -1347,6 +1361,7 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
 // above DFHack's overlay (100): higher priority runs first, i.e. further out in the chain
 IMPLEMENT_VMETHOD_INTERPOSE_PRIO(dwarfmode_hook, render, 200);
 IMPLEMENT_VMETHOD_INTERPOSE_PRIO(dwarfmode_hook, feed, 200);
+IMPLEMENT_VMETHOD_INTERPOSE_PRIO(dwarfmode_hook, logic, 200);
 
 std::vector<hud::Participant> participants() {
     std::vector<hud::Participant> v{{0, "host", 0}};
@@ -1380,9 +1395,11 @@ bool start(const config::Config &cfg, DFHack::Plugin *plugin, std::string &err) 
         err = "\"pause\" in " + std::string(config::path()) + " must be \"anyone\", \"host\" or \"consensus\"";
         return false;
     }
-    if (!INTERPOSE_HOOK(dwarfmode_hook, render).apply(true) || !INTERPOSE_HOOK(dwarfmode_hook, feed).apply(true)) {
+    if (!INTERPOSE_HOOK(dwarfmode_hook, render).apply(true) || !INTERPOSE_HOOK(dwarfmode_hook, feed).apply(true) ||
+        !INTERPOSE_HOOK(dwarfmode_hook, logic).apply(true)) {
         INTERPOSE_HOOK(dwarfmode_hook, render).apply(false);
         INTERPOSE_HOOK(dwarfmode_hook, feed).apply(false);
+        INTERPOSE_HOOK(dwarfmode_hook, logic).apply(false);
         err = "could not hook the fortress screen";
         return false;
     }
@@ -1394,6 +1411,7 @@ bool start(const config::Config &cfg, DFHack::Plugin *plugin, std::string &err) 
         INTERPOSE_HOOK(renderer_display_hook, render).apply(false);
         INTERPOSE_HOOK(dwarfmode_hook, render).apply(false);
         INTERPOSE_HOOK(dwarfmode_hook, feed).apply(false);
+        INTERPOSE_HOOK(dwarfmode_hook, logic).apply(false);
         err = "could not hook DF's renderer";
         return false;
     }
@@ -1421,6 +1439,7 @@ void stop() {
     g_running = false;
     INTERPOSE_HOOK(dwarfmode_hook, render).apply(false);
     INTERPOSE_HOOK(dwarfmode_hook, feed).apply(false);
+    INTERPOSE_HOOK(dwarfmode_hook, logic).apply(false);
     INTERPOSE_HOOK(renderer_display_hook, tidy_tile_cache).apply(false);
     INTERPOSE_HOOK(renderer_display_hook, render).apply(false);
     // DF's main thread may be inside a renderer hook right now; let it leave our code (it
