@@ -21,6 +21,7 @@
 #include "uivalid.h"
 
 #include "ColorText.h"
+#include "json/json.h"
 #include "LuaTools.h"
 #include "PluginManager.h"
 #include "modules/DFSDL.h"
@@ -1691,6 +1692,37 @@ void print_status(DFHack::color_ostream &out) {
     for (auto &p : g_parked)
         out.print("  '{}' left {} s ago; their place is kept for {} min\n", p.name,
                   std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - p.since).count(), g_rejoin.count());
+}
+
+void info(Json::Value &v) {
+    v["hosting"] = g_running.load();
+    if (!g_running)
+        return;
+    v["bind"] = g_bind;
+    v["port"] = g_port;
+    v["password_set"] = !g_password.empty();
+    v["max_players"] = g_max_players;
+    v["pause"] = pausepolicy::name(g_pause.policy());
+    Json::Value players(Json::arrayValue);
+    for (auto &c : conns()) {
+        {
+            std::lock_guard<std::mutex> lk(c->mu);
+            if (c->closed || c->close_after_send)
+                continue;
+        }
+        Json::Value p;
+        p["id"] = c->id;
+        p["name"] = c->name;
+        p["address"] = c->ip;
+        p["view"] = c->ui.empty() ? std::string("watching the host") : c->focus;
+        players.append(p);
+    }
+    v["players"] = players;
+    Json::Value kept(Json::arrayValue);
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (auto &p : g_parked)
+        kept.append(p.name);
+    v["kept"] = kept;
 }
 
 void update() {

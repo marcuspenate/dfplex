@@ -11,6 +11,7 @@
 #include "config.h"
 
 namespace DFHack { class color_ostream; class Plugin; }
+namespace Json { class Value; }
 
 namespace dfplex::host {
 
@@ -19,6 +20,8 @@ bool start(const config::Config &cfg, DFHack::Plugin *plugin, std::string &err);
 void stop();
 bool running();
 void print_status(DFHack::color_ostream &out);
+// For the in-game window (gui/dfplex): hosting settings, players, places kept.
+void info(Json::Value &out);
 
 // Simulation thread (plugin_onupdate, core held).
 void update();

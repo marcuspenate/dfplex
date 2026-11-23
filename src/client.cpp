@@ -13,6 +13,7 @@
 #include "viewer.h"
 
 #include "ColorText.h"
+#include "json/json.h"
 
 #include "df/enabler.h"
 #include "df/global_objects.h"
@@ -530,6 +531,13 @@ bool join(const std::string &host, int port, const std::string &name, const std:
 
 void leave() {
     viewer::close();
+}
+
+void info(Json::Value &v) {
+    auto s = g_source.lock();
+    v["joined"] = bool(s) && viewer::is_showing();
+    if (s)
+        v["status"] = s->status();
 }
 
 void print_status(DFHack::color_ostream &out) {

@@ -31,6 +31,8 @@ dfhack_plugin(dfplex ${DFPLEX_SOURCES} LINK_LIBRARIES lua jsoncpp_static ${ZLIB_
 target_include_directories(dfplex PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" ${SDL2_INCLUDE_DIRS})
 target_include_directories(dfplex SYSTEM PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/cpp-httplib" ${ZLIB_INCLUDE_DIRS})
 target_compile_features(dfplex PRIVATE cxx_std_20)
+# the in-game window (Ctrl-Shift-M)
+install(FILES scripts/gui/dfplex.lua DESTINATION ${DFHACK_DATA_DESTINATION}/scripts/gui)
 # Inline-function statics (std::regex inside cpp-httplib, shared_ptr) become STB_GNU_UNIQUE
 # symbols by default, which make glibc refuse to ever unload the plugin: `unload`/`load` then
 # silently keeps running the old copy. Hot reloading needs them off.

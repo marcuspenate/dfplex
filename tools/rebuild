@@ -39,6 +39,11 @@ for d in "$ROOT/df-dev" "$ROOT/df-client" "$ROOT/df-client2"; do
   mv -f "$d/hack/plugins/dfplex.plug.so.new" "$d/hack/plugins/dfplex.plug.so"
 done
 
+# the in-game window script
+for d in "$ROOT/df-dev" "$ROOT/df-client" "$ROOT/df-client2"; do
+  [ -d "$d/hack/scripts/gui" ] && command cp -f "$ROOT/dfplex/scripts/gui/dfplex.lua" "$d/hack/scripts/gui/dfplex.lua"
+done
+
 # 4. reload and restore sessions
 [ $host = 1 ] && "$T" load dfplex
 [ $client = 1 ] && "$TC" load dfplex

@@ -335,3 +335,12 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      screen frames they would skip anyway. Verified 2026-11-23 with two players: world map
      and back; quicksave (state kept); save and return to title (players' states dropped,
      banner), reload (both players back in automatically, fresh menus).
+   - In-game window (`scripts/gui/dfplex.lua`, Ctrl-Shift-M anywhere, bound when the plugin
+     loads; or `gui/dfplex` in the launcher): start/stop hosting, who may pause, the players
+     (with their address and what they have open) and places kept for players who left, kick
+     the selected player; or join a game (address, name, password -- remembered in
+     dfhack-config/dfplex-join.json) and leave it. It reads `dfplex info` (JSON) once a second
+     and acts through the dfplex commands. Installed next to DFHack's own gui scripts
+     (`hack/scripts/gui/`; tools/rebuild copies it into the dev games). Verified: pause
+     policy cycling and listing players on the host; join from the window on a client at the
+     title screen; the joined view offers Leave.

@@ -6,6 +6,7 @@
 #include "PluginManager.h"
 
 #include "modules/Gui.h"
+#include "modules/Hotkey.h"
 
 #include "df/gamest.h"
 #include "df/graphic.h"
@@ -17,6 +18,8 @@
 #include "df/init_display.h"
 #include "df/init.h"
 #include "df/main_interface.h"
+
+#include "json/json.h"
 
 #include "client.h"
 #include "config.h"
@@ -259,6 +262,18 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
         }
         return CR_OK;
     }
+    if (params[0] == "info") { // JSON for gui/dfplex
+        Json::Value v, h, c;
+        dfplex::host::info(h);
+        dfplex::client::info(c);
+        v["host"] = h;
+        v["client"] = c;
+        v["map_loaded"] = Core::getInstance().isMapLoaded();
+        Json::StreamWriterBuilder b;
+        b["indentation"] = "";
+        out.print("{}\n", Json::writeString(b, v));
+        return CR_OK;
+    }
     if (params[0] == "bans") {
         auto list = dfplex::host::bans();
         if (list.empty())
@@ -339,12 +354,17 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
 } // namespace
 
 DFhackCExport command_result plugin_init(color_ostream &out, std::vector<PluginCommand> &commands) {
+    // the in-game window, anywhere (title screen, fortress, while joined)
+    if (auto *hk = Core::getInstance().getHotkeyManager()) {
+        hk->removeKeybind("Ctrl-Shift-M", true, "gui/dfplex");
+        hk->addKeybind("Ctrl-Shift-M", "gui/dfplex");
+    }
     commands.push_back(PluginCommand(
         // guard: hotkeys anywhere -- DFHack's default allows plugin hotkeys only with a fort or
         // adventure loaded, which a client joined from the title screen never has, so the
         // Ctrl-Shift-L leave binding silently did nothing.
         "dfplex", "Simultaneous multiplayer fortress mode.", do_command, DFHack::Gui::anywhere_hotkey,
-        "dfplex [status]\n"
+        "dfplex [status]   (Ctrl-Shift-M or gui/dfplex: the multiplayer window)\n"
         "dfplex host [PORT [BIND]] | dfplex host stop\n"
         "    Let other players join this fortress. Settings (port, password, max players) are in\n"
         "    dfhack-config/dfplex.json.\n"
