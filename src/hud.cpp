@@ -76,8 +76,8 @@ void Board::announce(const std::string &text) { add({Clock::now(), -1, -1, "", t
 
 void Board::notify(int to, const std::string &text) { add({Clock::now(), to, -1, "", text}); }
 
-void Board::draw(const std::vector<Participant> &players, const std::string &status, int self, bool expanded,
-                 Clock::time_point now) const {
+void Board::draw(const std::vector<Participant> &players, const std::string &status, const std::string &warning,
+                 int self, bool expanded, Clock::time_point now) const {
     if (!gps || gps->dimx < 40 || gps->dimy < 20)
         return;
     const int right = gps->dimx - 3; // clear of DF's elevation slider
@@ -108,7 +108,9 @@ void Board::draw(const std::vector<Participant> &players, const std::string &sta
         if (vis.size() >= (expanded ? kShownTyping : kShown))
             break;
     }
-    std::vector<std::vector<Seg>> rows; // bottom-up
+    std::vector<std::vector<Seg>> rows; // bottom-up: the warning right above the status line
+    if (!warning.empty())
+        rows.push_back({{" ! " + warning + " ", DFHack::COLOR_LIGHTRED}});
     for (auto *l : vis) {
         std::string head = l->color < 0 ? "* " : l->who + ": ";
         auto pieces = wrap(l->text, maxw - std::min(head.size(), maxw / 2));

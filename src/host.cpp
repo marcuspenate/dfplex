@@ -131,6 +131,7 @@ struct Conn {
     Steer steer;             // /follow, /goto
     std::string focus; // DF focus string of this player's view, as of their last pass
     presence::Cursor cursor; // last known map cursor (drawn in everyone else's view)
+    presence::Intent intent; // what they are dragging out / placing (outlined for everyone else)
     uivalid::Refs refs;     // game objects this player's stashed state refers to (by id)
     std::string last_repair; // panels closed on swap-in because their object was destroyed
     // Textures DF redraws per view (the minimap's camera box): captured during this player's
@@ -870,6 +871,47 @@ void clear_focus_cache() {
 }
 
 presence::Cursor g_host_cursor; // the host's cursor this frame (simulation thread)
+presence::Intent g_host_intent; // ... what the host is dragging out / placing
+uivalid::Refs g_host_refs;      // ... and what the host has open (conflict hints)
+
+std::vector<presence::Intent> all_intents() {
+    std::vector<presence::Intent> v{g_host_intent};
+    for (auto &c : conns())
+        if (!c->ui.empty())
+            v.push_back(c->intent);
+    return v;
+}
+
+// "tester also has this stockpile open" for participant `self`, or "".
+std::string conflict_for(int self) {
+    struct Who {
+        int id;
+        std::string name;
+        const uivalid::Refs *refs;
+    };
+    std::vector<Who> all{{0, "host", &g_host_refs}};
+    for (auto &c : conns())
+        if (!c->ui.empty())
+            all.push_back({c->id, c->name, &c->refs});
+    auto me = std::find_if(all.begin(), all.end(), [&](const Who &w) { return w.id == self; });
+    if (me == all.end())
+        return {};
+    for (auto &o : uivalid::open_objects(*me->refs)) {
+        std::string names;
+        for (auto &w : all) {
+            if (w.id == self)
+                continue;
+            for (auto &x : uivalid::open_objects(*w.refs))
+                if (x.kind == o.kind && x.id == o.id) {
+                    names += (names.empty() ? "" : ", ") + w.name;
+                    break;
+                }
+        }
+        if (!names.empty())
+            return names + " also " + (names.find(',') == std::string::npos ? "has" : "have") + " this " + o.noun + " open";
+    }
+    return {};
+}
 
 Steer *steer_of(int id) {
     if (id == 0)
@@ -1116,6 +1158,7 @@ void apply_player_inputs() {
         }
         apply_mouse(c->mouse);
         c->cursor = presence::current(c->id, c->name, c->id);
+        c->intent = presence::current_intent(c->cursor);
         {
             auto fs = DFHack::Gui::getFocusStrings(dm);
             c->focus = fs.empty() ? std::string() : fs.front();
@@ -1185,6 +1228,7 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
         apply_mouse(c->mouse); // for hover highlighting in the render
         steer_camera(c->steer, c->id);
         c->cursor = presence::current(c->id, c->name, c->id);
+        c->intent = presence::current_intent(c->cursor);
         {
             auto fs = DFHack::Gui::getFocusStrings(dm);
             c->focus = fs.empty() ? std::string() : fs.front();
@@ -1199,8 +1243,10 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
             dm->widgets.render(curtick);
             presence::draw_others(all_cursors(), c->id);
             presence::draw_minimap_boxes(all_cursors(), c->id, false);
+            presence::draw_intents(all_intents(), c->id);
             presence::draw_pings(live_pings(now), false);
-            g_board.draw(participants(), g_pause.describe(*df::global::pause_state), c->id, c->typing, now);
+            g_board.draw(participants(), g_pause.describe(*df::global::pause_state), conflict_for(c->id), c->id,
+                         c->typing, now);
             c->board_seen = g_board.revision();
             auto f = std::make_shared<std::vector<uint8_t>>();
             frame::capture(*f);
@@ -1250,6 +1296,8 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
         if (passes) {
             g_in_pass = true;
             g_host_cursor = presence::current(0, "host", 0);
+            g_host_intent = presence::current_intent(g_host_cursor);
+            uivalid::capture(g_host_refs);
             // INTERPOSE_NEXT continues down the chain (DFHack's overlay, then DF), so each
             // player's frame includes DFHack's overlays like the host's does.
             render_player_passes(this, curtick, [this](uint32_t t) { INTERPOSE_NEXT(render)(t); });
@@ -1263,10 +1311,11 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
                     v.push_back(c->cursor);
             presence::draw_others(v, 0);
             presence::draw_minimap_boxes(v, 0, true);
+            presence::draw_intents(all_intents(), 0);
             presence::draw_pings(live_pings(Clock::now()), true);
             if (!v.empty() || !conns().empty())
-                g_board.draw(participants(), g_pause.describe(*df::global::pause_state), 0, g_host_typing,
-                             Clock::now());
+                g_board.draw(participants(), g_pause.describe(*df::global::pause_state), conflict_for(0), 0,
+                             g_host_typing, Clock::now());
         }
     }
     // The host's own input: DF toggles the pause flag inside feed (key or pause button).

@@ -305,3 +305,15 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      Bed placements independently of each other and of the host; kicking a player mid-
      placement tears it down cleanly. Not verified: actually placing (needs a real mouse --
      DF reads the pointer position from SDL itself, so simulated or pushed events cannot).
+   - Previews: what each participant is about to do is outlined in everyone else's view, in
+     their color, labelled "name: what (WxH)": a rectangle being dragged out (selection_rect's
+     start corner to their mouse tile; dig/channel/... from main_designation_selected,
+     stockpile/zone/burrow painting from bottom_mode_selected) or the footprint of the
+     building they are placing (their buildreq's position and DFHack's
+     Buildings::getCorrectSize). Captured in each participant's pass. Verified: p3's carpenter
+     workshop placement shows as a labelled 3x3 outline in the host's and tester's views.
+   - Conflict hints: uivalid's refs say which game objects each participant has open
+     (stockpile settings, a zone, a work order, job details, a trade...); two participants with
+     the same object open each get a HUD warning "tester also has this stockpile open". DF is
+     last-write-wins; this only makes it visible. Verified with a work order's conditions open
+     on host and p3 (each warned, tester not).

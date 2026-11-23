@@ -35,6 +35,22 @@ void draw_minimap_boxes(const std::vector<Cursor> &all, int self_id, bool for_ho
 // inside the view.
 void draw_others(const std::vector<Cursor> &all, int self_id);
 
+// What a participant is about to do on the map, before they confirm it: the rectangle they are
+// dragging out (digging, stockpile/zone/burrow painting...) or the building they are placing.
+struct Intent {
+    int id = 0;
+    std::string name;
+    int color = 0;
+    int32_t x1 = 0, y1 = 0, x2 = 0, y2 = 0; // inclusive
+    int32_t z1 = 0, z2 = 0;
+    std::string what; // "dig", "stockpile", "Workshop/Carpenters" ...
+    bool valid = false;
+};
+// From the live state (call with the participant's state live, after current()).
+Intent current_intent(const Cursor &cur);
+// Outlines everyone else's intent in their color, labelled, where it crosses the live view.
+void draw_intents(const std::vector<Intent> &all, int self_id);
+
 // "Look here": a map tile someone marked (Ctrl-X), shown to everyone for a few seconds.
 struct Ping {
     int by = 0;           // participant id

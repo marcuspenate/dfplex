@@ -31,8 +31,10 @@ public:
 
     // Draws the HUD for participant `self`: the status line (players, `status`) and the recent
     // lines they may see. `expanded`: show older lines too (they are typing a message).
-    void draw(const std::vector<Participant> &players, const std::string &status, int self, bool expanded,
-              Clock::time_point now) const;
+    // `warning`: shown just above the status line while it applies (two players editing the
+    // same thing).
+    void draw(const std::vector<Participant> &players, const std::string &status, const std::string &warning,
+              int self, bool expanded, Clock::time_point now) const;
 
     // Bumped by every new line (players whose view is idle get a fresh frame).
     uint64_t revision() const { return revision_; }

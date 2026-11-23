@@ -32,4 +32,13 @@ void capture(Refs &out);
 // The player's state must be live. Returns a description of what was closed (empty if nothing).
 std::string repair(const Refs &refs);
 
+// The game objects a state has open for editing (stockpile settings, a work order, a trade...),
+// from its refs: two participants with the same one open are told so.
+struct Open {
+    uint8_t kind;      // object kind (building, unit, item, squad, job, work order)
+    int32_t id;
+    const char *noun;  // "stockpile", "work order", ...
+};
+std::vector<Open> open_objects(const Refs &refs);
+
 } // namespace dfplex::uivalid

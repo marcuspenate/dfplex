@@ -1,9 +1,12 @@
 #include "presence.h"
 
+#include "modules/Buildings.h"
 #include "modules/Screen.h"
 #include "modules/Textures.h"
 
+#include "df/buildreq.h"
 #include "df/enabler.h"
+#include "df/main_interface.h"
 #include "df/gamest.h"
 #include "df/minimapst.h"
 #include "df/renderer.h"
@@ -101,6 +104,113 @@ void draw_others(const std::vector<Cursor> &all, int self_id) {
         if (sy >= 0)
             DFHack::Screen::paintString(
                 DFHack::Screen::Pen(' ', kLabelColor[c.color % kLabelColor.size()], DFHack::COLOR_BLACK), sx, sy, c.name);
+    }
+}
+
+namespace {
+
+// "DIG_DIG" -> "dig", "DIG_STAIRS" -> "stairs", "CHOP" -> "chop"
+std::string pretty(std::string key) {
+    for (auto &ch : key)
+        ch = ch == '_' ? ' ' : char(std::tolower(static_cast<unsigned char>(ch)));
+    if (key.rfind("dig ", 0) == 0 && key.size() > 4)
+        key = key == "dig dig" ? "dig" : key.substr(4);
+    return key;
+}
+
+} // namespace
+
+Intent current_intent(const Cursor &cur) {
+    Intent in;
+    in.id = cur.id;
+    in.name = cur.name;
+    in.color = cur.color;
+    auto &m = df::global::game->main_interface;
+    auto *sel = df::global::selection_rect;
+    using B = df::main_bottom_mode_type;
+    // dragging out a rectangle: from where they started to where the mouse is now
+    if (sel && sel->start_x != -30000 && cur.valid) {
+        in.x1 = std::min(sel->start_x, cur.x);
+        in.x2 = std::max(sel->start_x, cur.x);
+        in.y1 = std::min(sel->start_y, cur.y);
+        in.y2 = std::max(sel->start_y, cur.y);
+        in.z1 = std::min(sel->start_z, cur.z);
+        in.z2 = std::max(sel->start_z, cur.z);
+        switch (m.bottom_mode_selected) {
+        case B::STOCKPILE_PAINT: in.what = "stockpile"; break;
+        case B::ZONE_PAINT: in.what = "zone"; break;
+        case B::BURROW_PAINT: in.what = "burrow"; break;
+        default:
+            in.what = m.main_designation_selected != df::main_designation_type::NONE
+                          ? pretty(ENUM_KEY_STR(main_designation_type, m.main_designation_selected))
+                          : "selecting";
+        }
+        in.valid = true;
+        return in;
+    }
+    // placing a building: its footprint where it would go
+    auto *b = df::global::buildreq;
+    if (b && b->building_type != df::building_type::NONE &&
+        (m.bottom_mode_selected == B::BUILDING_PLACEMENT || m.bottom_mode_selected == B::BUILDING_PICK_MATERIALS)) {
+        df::coord at = m.bottom_mode_selected == B::BUILDING_PICK_MATERIALS ? b->selection_pos : b->pos;
+        if (at.x == -30000) {
+            if (!cur.valid)
+                return in;
+            at = df::coord(cur.x, cur.y, cur.z);
+        }
+        df::coord2d size(1, 1), center(0, 0);
+        DFHack::Buildings::getCorrectSize(size, center, b->building_type, b->building_subtype, b->custom_type,
+                                          b->direction);
+        in.x1 = at.x - center.x;
+        in.y1 = at.y - center.y;
+        in.x2 = in.x1 + std::max<int>(1, size.x) - 1;
+        in.y2 = in.y1 + std::max<int>(1, size.y) - 1;
+        in.z1 = in.z2 = at.z;
+        in.what = ENUM_KEY_STR(building_type, b->building_type);
+        if (b->building_type == df::building_type::Workshop)
+            in.what = ENUM_KEY_STR(workshop_type, df::workshop_type(b->building_subtype)) + " workshop";
+        else if (b->building_type == df::building_type::Furnace)
+            in.what = ENUM_KEY_STR(furnace_type, df::furnace_type(b->building_subtype)) + " furnace";
+        in.valid = true;
+    }
+    return in;
+}
+
+void draw_intents(const std::vector<Intent> &all, int self_id) {
+    auto *vp = gps->main_viewport;
+    int32_t t = map_tile_px();
+    if (!vp || t <= 0 || gps->tile_pixel_x <= 0 || gps->tile_pixel_y <= 0)
+        return;
+    const int32_t wx = *df::global::window_x, wy = *df::global::window_y, wz = *df::global::window_z;
+    for (auto &in : all) {
+        if (!in.valid || in.id == self_id || wz < in.z1 || wz > in.z2)
+            continue;
+        // the outline, clipped to the view
+        int x1 = std::max(in.x1 - wx, 0), x2 = std::min(in.x2 - wx, vp->dim_x - 1);
+        int y1 = std::max(in.y1 - wy, 0), y2 = std::min(in.y2 - wy, vp->dim_y - 1);
+        if (x1 > x2 || y1 > y2)
+            continue;
+        DFHack::Screen::Pen marker(char(0), int8_t(0), int8_t(0), int(marker_texpos(in.color)));
+        auto put = [&](int x, int y) { DFHack::Screen::paintTile(marker, x, y, true); };
+        for (int x = x1; x <= x2; ++x) {
+            if (in.y1 - wy == y1)
+                put(x, y1);
+            if (in.y2 - wy == y2)
+                put(x, y2);
+        }
+        for (int y = y1; y <= y2; ++y) {
+            if (in.x1 - wx == x1)
+                put(x1, y);
+            if (in.x2 - wx == x2)
+                put(x2, y);
+        }
+        // "name: what (WxH)" just above the top-left corner
+        int sx = x1 * t / gps->tile_pixel_x, sy = y1 * t / gps->tile_pixel_y - 1;
+        std::string label = " " + in.name + ": " + in.what + " (" + std::to_string(in.x2 - in.x1 + 1) + "x" +
+                            std::to_string(in.y2 - in.y1 + 1) + ") ";
+        if (sy >= 0)
+            DFHack::Screen::paintString(
+                DFHack::Screen::Pen(' ', DFHack::COLOR_BLACK, int8_t(label_color(in.color) & 7)), sx, sy, label);
     }
 }
 
