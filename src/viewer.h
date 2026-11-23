@@ -54,6 +54,9 @@ public:
     virtual void report_layout(const screenset::Layout &) {}
     // Does the host render this player at their own window size and zoom (F_LAYOUT)?
     virtual bool host_adapts_layout() { return false; }
+    // Chat (F_CHAT): whether the host takes it, and sending a line / the chat box state.
+    virtual bool host_has_chat() { return false; }
+    virtual void send_chat(uint8_t kind, const std::string &text) {}
 };
 
 // Pushes the viewer screen on top of whatever is showing. The viewer owns the source.
@@ -62,6 +65,10 @@ bool show(std::shared_ptr<Source> source, DFHack::Plugin *plugin, std::string &e
 bool is_showing();
 // Texture-map statistics of the open viewer (empty if none).
 std::string stats();
+// Opens the chat box in the open viewer (false with a reason if it cannot).
+bool open_chat(std::string &err);
+// Sends a chat line from the open viewer without the box.
+bool say(const std::string &text, std::string &err);
 void close();
 
 } // namespace dfplex::viewer

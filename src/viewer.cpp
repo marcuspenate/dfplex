@@ -4,8 +4,10 @@
 
 #include <algorithm>
 
+#include "chatentry.h"
 #include "frame.h"
 #include "gpsconst.h"
+#include "protocol.h"
 #include "textures.h"
 #include "window.h"
 
@@ -201,9 +203,21 @@ public:
             draw_prompt();
         else if (auto b = src_->banner(); !b.empty())
             draw_banner(b);
+        chat_.draw();
     }
 
     void feed(std::set<df::interface_key> *keys) override {
+        if (chat_.is_open()) { // typing a chat line: nothing goes to the host's DF
+            std::string line;
+            auto r = chat_.feed(*keys, line);
+            if (r == ChatEntry::Result::Send)
+                src_->send_chat(proto::CHAT_LINE, line);
+            if (r != ChatEntry::Result::Typing)
+                src_->send_chat(proto::CHAT_CLOSED, "");
+            enabler->mouse_lbut = enabler->mouse_rbut = enabler->mouse_mbut = 0;
+            enabler->last_text_input[0] = 0;
+            return;
+        }
         if (!prompt_.empty()) { // our own leave prompt: Enter leaves, anything else stays
             if (keys->count(df::interface_key::SELECT)) {
                 dfplex::log("viewer: leaving (prompt)");
@@ -214,10 +228,37 @@ public:
             enabler->mouse_lbut = enabler->mouse_rbut = enabler->mouse_mbut = 0;
             return;
         }
+        // Ctrl-T (DF's CUSTOM_CTRL_T): the chat box, opened within this same input event so the
+        // keys typed right after it go into the box, not into the host's game
+        if (keys->count(df::interface_key::CUSTOM_CTRL_T) && src_->host_has_chat()) {
+            std::string err;
+            open_chat(err);
+            return;
+        }
         if (src_->forward_input(keys))
             return;
         if (keys->count(df::interface_key::LEAVESCREEN))
             DFHack::Screen::dismiss(this);
+    }
+
+    bool open_chat(std::string &err) {
+        if (!src_->host_has_chat()) {
+            err = "not connected, or the host's dfplex has no chat";
+            return false;
+        }
+        if (!chat_.is_open()) {
+            chat_.open();
+            src_->send_chat(proto::CHAT_OPENED, "");
+        }
+        return true;
+    }
+    bool say(const std::string &text, std::string &err) {
+        if (!src_->host_has_chat()) {
+            err = "not connected, or the host's dfplex has no chat";
+            return false;
+        }
+        src_->send_chat(proto::CHAT_LINE, text.substr(0, kMaxChatLength));
+        return true;
     }
 
     std::string stats() const {
@@ -326,6 +367,7 @@ private:
     std::string last_err_;
     std::string prompt_; // leave prompt from the host, shown over the frame until answered
     uint32_t session_ = 0; // source's connection count at the last render
+    ChatEntry chat_;
     std::string last_message_; // last text message() showed (logged on change)
 };
 
@@ -350,6 +392,22 @@ std::string stats() { return g_screen ? g_screen->stats() : std::string(); }
 void close() {
     if (g_screen)
         DFHack::Screen::dismiss(g_screen);
+}
+
+bool open_chat(std::string &err) {
+    if (!g_screen) {
+        err = "not connected to a host";
+        return false;
+    }
+    return g_screen->open_chat(err);
+}
+
+bool say(const std::string &text, std::string &err) {
+    if (!g_screen) {
+        err = "not connected to a host";
+        return false;
+    }
+    return g_screen->say(text, err);
 }
 
 } // namespace dfplex::viewer

@@ -25,6 +25,7 @@
 #include "protocol.h"
 #include "typescan.h"
 #include "uistate.h"
+#include "viewer.h"
 #include "window.h"
 
 #include <map>
@@ -187,7 +188,7 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
             cfg.bind = params[2];
         int port = cfg.port;
         std::string bind = cfg.bind;
-        if (port <= 0 || port > 65535 || !dfplex::host::start(cfg, err)) {
+        if (port <= 0 || port > 65535 || !dfplex::host::start(cfg, plugin_self, err)) {
             out.printerr("dfplex: {}\n", err.empty() ? "invalid port" : err);
             return CR_FAILURE;
         }
@@ -243,6 +244,19 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
             return CR_FAILURE;
         }
         out.print("dfplex: pause policy {}\n", dfplex::host::pause_policy());
+        return CR_OK;
+    }
+    if (params[0] == "chat") { // Ctrl-T: the chat box; with text: say it
+        std::string text, err;
+        for (size_t i = 1; i < params.size(); ++i)
+            text += (text.empty() ? "" : " ") + params[i];
+        bool ok = dfplex::viewer::is_showing()
+                      ? (text.empty() ? dfplex::viewer::open_chat(err) : dfplex::viewer::say(text, err))
+                      : (text.empty() ? dfplex::host::open_chat(plugin_self, err) : dfplex::host::say(text, err));
+        if (!ok) {
+            out.printerr("dfplex: {}\n", err);
+            return CR_FAILURE;
+        }
         return CR_OK;
     }
     if (params[0] == "bans") {
@@ -337,6 +351,7 @@ DFhackCExport command_result plugin_init(color_ostream &out, std::vector<PluginC
         "dfplex kick PLAYER [REASON]   disconnect a player (PLAYER: name or #id, see status)\n"
         "dfplex ban PLAYER|IP|name:NAME | dfplex unban ENTRY | dfplex bans\n"
         "    Refuse a player from now on (a connected player is banned by IP address).\n"
+        "dfplex chat [TEXT]   (Ctrl-T) chat with everyone; /help in chat lists commands\n"
         "dfplex pause [anyone|host|consensus]\n"
         "    Who may pause and resume (consensus: resumes once everyone who paused resumes).\n"
         "dfplex join HOST[:PORT] [NAME [PASSWORD]] | dfplex leave\n"
@@ -357,7 +372,7 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
         auto cfg = dfplex::config::load(note);
         if (!note.empty())
             out.printerr("dfplex: {}\n", note);
-        if (!dfplex::host::start(cfg, err)) {
+        if (!dfplex::host::start(cfg, plugin_self, err)) {
             out.printerr("dfplex: {}\n", err);
             return CR_FAILURE;
         }

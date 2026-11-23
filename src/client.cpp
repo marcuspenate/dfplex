@@ -113,6 +113,14 @@ public:
     }
     bool closed() override { return false; }
     bool host_adapts_layout() override { return (features_.load() & proto::F_LAYOUT) != 0; }
+    bool host_has_chat() override { return connected_ && (features_.load() & proto::F_CHAT) != 0; }
+    void send_chat(uint8_t kind, const std::string &text) override {
+        if (!host_has_chat())
+            return;
+        proto::Writer w(proto::C_CHAT);
+        w.put(kind).str(text);
+        send(w);
+    }
     void report_layout(const screenset::Layout &l) override {
         if (layout_resend_.exchange(false))
             sent_layout_ = {}; // a new connection: the host does not know our window yet

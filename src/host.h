@@ -10,11 +10,12 @@
 
 #include "config.h"
 
-namespace DFHack { class color_ostream; }
+namespace DFHack { class color_ostream; class Plugin; }
 
 namespace dfplex::host {
 
-bool start(const config::Config &cfg, std::string &err);
+// `plugin` owns the screens the host shows (its chat box).
+bool start(const config::Config &cfg, DFHack::Plugin *plugin, std::string &err);
 void stop();
 bool running();
 void print_status(DFHack::color_ostream &out);
@@ -36,6 +37,10 @@ std::vector<std::string> bans();
 // the starting policy.
 bool set_pause_policy(const std::string &policy, std::string &err);
 std::string pause_policy();
+
+// Chat as the host (command context, core held): a line (or /command), or the chat box.
+bool say(const std::string &text, std::string &err);
+bool open_chat(DFHack::Plugin *plugin, std::string &err);
 
 // Dev: draw a fake participant's cursor at a map tile in every view.
 void fake_cursor(const std::string &name, int x, int y, int z);

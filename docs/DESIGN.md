@@ -275,3 +275,12 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      host's own feed (vmethod hook on viewscreen_dwarfmodest::feed); a change dfplex did not
      see (DF pausing itself, a click handled outside feed) is checked each update -- under
      consensus a resume behind a holder's back is undone. Verified with host + 2 players.
+   - Chat: Ctrl-T (DF's CUSTOM_CTRL_T) opens a one-line box (`src/chatentry.cpp`) -- in the
+     client's viewer, or for the host a small DFHack screen over the fortress that keeps the
+     game running and drawing underneath (`src/chatscreen.cpp`). The key is caught in the
+     same input event (viewer feed / the host's feed hook), not as a DFHack keybinding: those
+     run their command a moment later, so letters typed right after Ctrl-T reached the game.
+     C_CHAT carries lines and box open/closed (the host shows a typing player more history);
+     F_CHAT in S_WELCOME. Lines starting with / are commands (/who, /help). Chat is logged in
+     the host's event log. `dfplex chat [TEXT]` from the console. Text is printable ASCII
+     (DF's font is CP437).

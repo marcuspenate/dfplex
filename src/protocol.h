@@ -13,9 +13,13 @@
 //                                               the client's window; a host with F_LAYOUT renders
 //                                               this player at that size (sent after hello and
 //                                               whenever the window changes)
+//   C_CHAT      u8 kind, str text               kind 0: a chat line (or a /command) from the
+//                                               player; 1: they opened the chat box, 2: closed it
+//                                               (the host shows them more history meanwhile)
 // host -> client
 //   S_WELCOME   u16 version, str message, [u32 features]   (features absent = 0)
 //                                               F_LAYOUT: per-player window size and zoom
+//                                               F_CHAT: takes C_CHAT
 //   S_REJECT    str reason                      (connection closes)
 //   S_GPSCONST  u32 n, n x i64                  gps texture-constant tables (gpsconst.h)
 //   S_FRAME     u32 seq, u8 delta, u32 raw_size, zlib(bytes)
@@ -51,6 +55,7 @@ enum Type : uint8_t {
     C_TEXREQ = 3,
     C_INPUT = 4,
     C_LAYOUT = 5,
+    C_CHAT = 6,
     S_WELCOME = 101,
     S_REJECT = 102,
     S_GPSCONST = 103,
@@ -61,6 +66,13 @@ enum Type : uint8_t {
 
 enum Features : uint32_t {
     F_LAYOUT = 1u << 0,
+    F_CHAT = 1u << 1,
+};
+
+enum ChatKind : uint8_t {
+    CHAT_LINE = 0,
+    CHAT_OPENED = 1,
+    CHAT_CLOSED = 2,
 };
 
 enum NoticeKind : uint8_t {

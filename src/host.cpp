@@ -5,6 +5,8 @@
 #include "log.h"
 
 #include "codec.h"
+#include "chatentry.h"
+#include "chatscreen.h"
 #include "config.h"
 #include "frame.h"
 #include "gpsconst.h"
@@ -92,6 +94,7 @@ struct Conn {
     std::string kick_reason;       // why the host closed this connection (logged)
     // reader -> simulation thread
     std::deque<proto::Input> inputs;
+    std::deque<std::pair<uint8_t, std::string>> chat_in; // C_CHAT (kind, text)
     std::vector<int64_t> tex_requests;
     // simulation thread only
     bool consts_sent = false;
@@ -114,6 +117,7 @@ struct Conn {
     Clock::time_point active_until{}; // full frame rate until then (DF shows some results of
                                       // input a frame or two later, e.g. a panel's contents)
     uint64_t board_seen = 0; // HUD revision in this player's last frame
+    bool typing = false;     // their chat box is open (the HUD shows them more history)
     std::string focus; // DF focus string of this player's view, as of their last pass
     presence::Cursor cursor; // last known map cursor (drawn in everyone else's view)
     uivalid::Refs refs;     // game objects this player's stashed state refers to (by id)
@@ -156,6 +160,8 @@ pausepolicy::Arbiter g_pause;
 bool g_pause_seen = false;      // pause flag after the last change dfplex accounted for
 bool g_feeding_player = false;  // a player's input is being fed (the host's feed hook ignores it)
 hud::Board g_board;
+bool g_host_typing = false; // the host's chat box is open
+DFHack::Plugin *g_plugin = nullptr;
 
 std::unique_ptr<httplib::Server> g_server;
 std::thread g_server_thread;
@@ -387,7 +393,9 @@ void handle(const httplib::Request &req, httplib::ws::WebSocket &ws) {
               ", zoom " + std::to_string(zoom) + resumed + ")");
     {
         proto::Writer w(proto::S_WELCOME);
-        w.put(proto::kVersion).str("connected to dfplex host as '" + c->name + "'").put(uint32_t(proto::F_LAYOUT));
+        w.put(proto::kVersion)
+            .str("connected to dfplex host as '" + c->name + "'")
+            .put(uint32_t(proto::F_LAYOUT | proto::F_CHAT));
         send(*c, w.data());
     }
 
@@ -444,6 +452,16 @@ void handle(const httplib::Request &req, httplib::ws::WebSocket &ws) {
             }
             break;
         }
+        case proto::C_CHAT: {
+            uint8_t kind = m.get<uint8_t>();
+            std::string text = m.str();
+            if (m.ok()) {
+                std::lock_guard<std::mutex> lk(c->mu);
+                if (c->chat_in.size() < 32)
+                    c->chat_in.emplace_back(kind, text.substr(0, kMaxChatLength));
+            }
+            break;
+        }
         case proto::C_INPUT: {
             proto::Input in;
             ++c->inputs_rx;
@@ -471,6 +489,35 @@ void handle(const httplib::Request &req, httplib::ws::WebSocket &ws) {
               " KB sent, " + std::to_string(c->inputs_rx.load()) + " inputs received)");
     // The simulation thread removes the connection (after destroying its UI state with DF's
     // destructor, which must not run on this thread).
+}
+
+// ---- chat ------------------------------------------------------------------------------
+
+std::vector<hud::Participant> participants();
+
+// A line typed by participant `from` (simulation thread): chat for everyone, or a /command.
+void handle_chat(const hud::Participant &from, std::string text) {
+    auto b = text.find_first_not_of(' ');
+    if (b == std::string::npos)
+        return;
+    text = text.substr(b, kMaxChatLength);
+    if (text[0] != '/') {
+        g_board.say(from, text);
+        log_event("chat " + from.name + ": " + text);
+        return;
+    }
+    std::string cmd = text.substr(1, text.find(' ') == std::string::npos ? std::string::npos : text.find(' ') - 1);
+    cmd = lower(cmd);
+    if (cmd == "who") {
+        std::string list;
+        for (auto &p : participants())
+            list += (list.empty() ? "" : ", ") + p.name + (p.id ? " (#" + std::to_string(p.id) + ")" : "");
+        g_board.notify(from.id, "Playing: " + list + ". Pause policy: " + pausepolicy::name(g_pause.policy()) + ".");
+    } else if (cmd == "help") {
+        g_board.notify(from.id, "Chat: Ctrl-T, Enter sends, Esc cancels. Commands: /who /help");
+    } else {
+        g_board.notify(from.id, "Unknown command /" + cmd + " (/help lists them)");
+    }
 }
 
 // ---- per-player input ------------------------------------------------------------------
@@ -987,7 +1034,7 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
             dm->widgets.render(curtick);
             presence::draw_others(all_cursors(), c->id);
             presence::draw_minimap_boxes(all_cursors(), c->id, false);
-            g_board.draw(participants(), g_pause.describe(*df::global::pause_state), c->id, false, now);
+            g_board.draw(participants(), g_pause.describe(*df::global::pause_state), c->id, c->typing, now);
             c->board_seen = g_board.revision();
             auto f = std::make_shared<std::vector<uint8_t>>();
             frame::capture(*f);
@@ -1051,7 +1098,8 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
             presence::draw_others(v, 0);
             presence::draw_minimap_boxes(v, 0, true);
             if (!v.empty() || !conns().empty())
-                g_board.draw(participants(), g_pause.describe(*df::global::pause_state), 0, false, Clock::now());
+                g_board.draw(participants(), g_pause.describe(*df::global::pause_state), 0, g_host_typing,
+                             Clock::now());
         }
     }
     // The host's own input: DF toggles the pause flag inside feed (key or pause button).
@@ -1059,6 +1107,11 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
         if (g_feeding_player || !g_running) {
             INTERPOSE_NEXT(feed)(input);
             return;
+        }
+        if (input->count(df::interface_key::CUSTOM_CTRL_T)) { // Ctrl-T: the host's chat box
+            std::string err;
+            if (open_chat(g_plugin, err))
+                return;
         }
         bool was = *df::global::pause_state;
         INTERPOSE_NEXT(feed)(input);
@@ -1085,7 +1138,8 @@ std::vector<hud::Participant> participants() {
 
 } // namespace
 
-bool start(const config::Config &cfg, std::string &err) {
+bool start(const config::Config &cfg, DFHack::Plugin *plugin, std::string &err) {
+    g_plugin = plugin;
     const std::string &bind_address = cfg.bind;
     const int port = cfg.port;
     if (g_running) {
@@ -1309,6 +1363,30 @@ bool set_pause_policy(const std::string &policy, std::string &err) {
 
 std::string pause_policy() { return pausepolicy::name(g_pause.policy()); }
 
+bool say(const std::string &text, std::string &err) {
+    if (!g_running) {
+        err = "not hosting";
+        return false;
+    }
+    handle_chat({0, "host", 0}, text);
+    return true;
+}
+
+bool open_chat(DFHack::Plugin *plugin, std::string &err) {
+    if (!g_running) {
+        err = "not hosting";
+        return false;
+    }
+    if (g_host_typing)
+        return true;
+    if (!chatscreen::show(
+            plugin, [](const std::string &line) { handle_chat({0, "host", 0}, line); },
+            [] { g_host_typing = false; }, err))
+        return false;
+    g_host_typing = true;
+    return true;
+}
+
 void print_status(DFHack::color_ostream &out) {
 
     if (!g_running) {
@@ -1465,6 +1543,21 @@ void update() {
             if (err != c->ui_error)
                 log_event(who(*c) + " is watching the host's view: " + err);
             c->ui_error = err;
+        }
+    }
+    for (auto &c : cs) {
+        std::deque<std::pair<uint8_t, std::string>> chat;
+        {
+            std::lock_guard<std::mutex> lk(c->mu);
+            chat.swap(c->chat_in);
+        }
+        for (auto &[kind, text] : chat) {
+            if (kind == proto::CHAT_OPENED || kind == proto::CHAT_CLOSED) {
+                c->typing = kind == proto::CHAT_OPENED;
+                c->dirty = true;
+            } else if (kind == proto::CHAT_LINE) {
+                handle_chat({c->id, c->name, c->id}, text);
+            }
         }
     }
     for (auto &c : cs)
