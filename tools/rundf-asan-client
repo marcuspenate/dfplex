@@ -1,0 +1,10 @@
+#!/bin/sh
+# Launch the client dev game with AddressSanitizer preloaded (for an ASan build of dfplex).
+cd "$(dirname "$0")/../../df-client"
+. ./.dfhackrc
+ASAN_LIB="$(g++-15 -print-file-name=libasan.so)"
+ASAN_OPTIONS="detect_leaks=0:halt_on_error=1:detect_odr_violation=0:verify_asan_link_order=0:log_path=$PWD/asan" \
+LD_LIBRARY_PATH=. exec gdb -q -batch -ex "set pagination off" -ex "set debuginfod enabled off" \
+  -ex "set environment LD_PRELOAD $ASAN_LIB" \
+  -ex "handle SIGPIPE nostop noprint pass" -ex "handle SIGUSR1 nostop noprint pass" -ex "handle SIGSEGV stop print" \
+  -ex run -ex "thread apply all bt 25" --args ./dwarfort < /dev/null > gdb-run.log 2>&1

@@ -1,0 +1,33 @@
+#!/bin/bash
+# Maps a Windows crash offset in dfplex.plug.dll (Event Viewer "Fault offset", or any RVA) to
+# the dfplex function containing it, using the linker map archived next to the shipped DLL.
+#
+# Usage: tools/winsym OFFSET [SYMBOLS_DIR]
+#   OFFSET       hex, e.g. 0x1f0a2 or 000000000001f0a2
+#   SYMBOLS_DIR  dist/symbols/<build>; default: the newest one
+# Only valid for the exact DLL in that directory (compare sizes/hashes with the friend's).
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+off=${1:?usage: tools/winsym OFFSET [SYMBOLS_DIR]}
+dir=${2:-$(ls -d "$here"/../dist/symbols/*/ | sort | tail -1)}
+map="$dir/dfplex.plug.map"
+[ -f "$map" ] || { echo "no map in $dir" >&2; exit 1; }
+base=$(awk '/Preferred load address is/ {print $NF}' "$map")
+python3 -I - "$map" "$base" "$off" <<'EOF'
+import sys, re
+path, base, off = sys.argv[1], int(sys.argv[2], 16), int(sys.argv[3], 16)
+addr = base + off
+best = None
+for line in open(path, errors="replace"):
+    m = re.match(r"\s*[0-9a-f]{4}:[0-9a-f]{8}\s+(\S+)\s+([0-9a-f]{16})\s+f\b.*?(\S+\.obj|\S+\.lib:\S+)?\s*$", line)
+    if not m:
+        continue
+    a = int(m.group(2), 16)
+    if a <= addr and (best is None or a > best[0]):
+        best = (a, m.group(1), (m.group(3) or "").strip())
+if not best:
+    print(f"offset {off:#x}: not inside a mapped function")
+else:
+    a, name, obj = best
+    print(f"offset {off:#x} = {name} +{addr - a:#x}  ({obj})")
+EOF

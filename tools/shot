@@ -1,0 +1,16 @@
+#!/bin/sh
+# Screenshot a dev DF window: tools/shot host|client OUT.png
+# Finds the X11 window whose _NET_WM_PID belongs to the dwarfort running from df-dev / df-client.
+set -e
+export DISPLAY="${DISPLAY:-:0}"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+case "$1" in host) DIR="$ROOT/df-dev";; client) DIR="$ROOT/df-client";; client2) DIR="$ROOT/df-client2";; *) echo "usage: $0 host|client OUT.png" >&2; exit 2;; esac
+PID=""
+for p in $(pgrep -x dwarfort); do [ "$(readlink /proc/$p/cwd)" = "$DIR" ] && PID=$p; done
+[ -n "$PID" ] || { echo "no dwarfort running in $DIR" >&2; exit 1; }
+for id in $(xprop -root _NET_CLIENT_LIST | grep -oE "0x[0-9a-f]+"); do
+  if xprop -id "$id" _NET_WM_PID 2>/dev/null | grep -q "= $PID\$"; then
+    import -silent -window "$id" "$2"; echo "$2"; exit 0
+  fi
+done
+echo "no window for pid $PID" >&2; exit 1

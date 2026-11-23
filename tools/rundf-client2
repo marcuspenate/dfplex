@@ -1,0 +1,7 @@
+#!/bin/sh
+# Launch the dev game under gdb (batch mode) so crashes leave a backtrace in df-client2/gdb-run.log.
+cd "$(dirname "$0")/../../df-client2"
+. ./.dfhackrc
+LD_LIBRARY_PATH=. exec gdb -q -batch -ex "set pagination off" -ex "set debuginfod enabled off" \
+  -ex "handle SIGPIPE nostop noprint pass" -ex "handle SIGUSR1 nostop noprint pass" \
+  -ex run -ex "thread apply all bt 25" --args ./dwarfort < /dev/null > gdb-run.log 2>&1

@@ -1,0 +1,17 @@
+CONTAINER	overridden_grid_sizes	deque<enabler.T_overridden_grid_sizes>
+POINTER	renderer	renderer
+CONTAINER	frame_timings	deque<int32_t>
+CONTAINER	gframe_timings	deque<int32_t>
+OPAQUE	async_tobox.mtx	std::mutex
+OPAQUE	async_tobox.cv	std::condition_variable
+CONTAINER	async_tobox.vals	deque<enabler.T_async_tobox.T_vals>
+OPAQUE	async_frombox.mtx	std::mutex
+OPAQUE	async_frombox.cv	std::condition_variable
+CONTAINER	async_frombox.vals	deque<enabler.T_async_frombox.T_vals>
+POINTER	async_frombox.vals[].text	wchar_t
+POINTER	async_frombox.vals[].caption	wchar_t
+OPAQUE	async_zoom.mtx	std::mutex
+OPAQUE	async_zoom.cv	std::condition_variable
+CONTAINER	async_zoom.vals	deque<zoom_commands>
+POINTER	async_fromcomplete	void
+VECTOR_PTR	textures.raws	void*

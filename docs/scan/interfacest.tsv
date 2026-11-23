@@ -1,0 +1,15 @@
+EMBEDDED_CLASS	view	viewscreen
+POINTER	view.child	viewscreen
+POINTER	view.parent	viewscreen
+EMBEDDED_CLASS	view.widgets	widget_container
+POINTER	view.widgets.parent	abstract_interfacest
+OPAQUE	view.widgets.custom_feed[]	std::function<void()>
+OPAQUE	view.widgets.custom_logic[]	std::function<void()>
+OPAQUE	view.widgets.custom_render[]	std::function<void()>
+OPAQUE	view.widgets.custom_activated[]	std::function<void()>
+OPAQUE	view.widgets.tooltip	std::variant<std::string, std::function<void()> >
+CONTAINER	view.widgets.activation_hotkeys	set<interface_key>
+CONTAINER	view.widgets.children_by_name	map<string, shared_ptr<N2df6widgetE>>
+OPAQUE	view.widgets.children_by_name[]	shared_ptr<N2df6widgetE>
+OPAQUE	view.widgets.children[]	shared_ptr<N2df6widgetE>
+POINTER	cur_textbox	widget_textbox

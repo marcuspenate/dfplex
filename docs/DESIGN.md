@@ -1,0 +1,249 @@
+# DFPlex for DF 53 -- design
+
+Goal (same as the original DFPlex): every connected player gets their own *real* Dwarf
+Fortress fortress-mode interface -- own camera, own open menus, own selections -- against
+one shared simulation, played from a web browser. No re-implemented menus: players use
+DF's own UI, so the port tracks DF's interface for free.
+
+Target: Steam DF 53.17 linux64 + DFHack 53.17-r1. See ORIGINAL.md for how 0.47 DFPlex worked
+and why its approach (rebuilding menus by replaying keystrokes every frame) cannot survive
+the v50 interface rewrite.
+
+## What changed in DF 50+ that makes a different approach possible
+
+In 0.47 the UI state was spread across a stack of viewscreen objects that DFPlex had to
+destroy and rebuild by replaying keys. In 53.x fortress mode is a single
+`viewscreen_dwarfmodest`, and essentially all UI state -- which menus are open, every
+sub-interface's selection, scroll and widget tree -- lives in **one struct,
+`game->main_interface`** (48,272 bytes), plus a short list of other globals (camera,
+cursor, selection rectangle, mouse state, focused textbox).
+
+That makes **state snapshotting** feasible where 0.47 needed replay.
+
+## Per-player UI state: in-place byte exchange
+
+`main_interface` cannot be copied or moved naively. Measured with `dfplex scan` (output in
+`docs/scan/`): 112 raw pointers, 195 vectors of pointers, 58 opaque members (28
+`std::function`, 15 `shared_ptr<widget>`, `std::variant` tooltips, one `std::fstream`),
+`std::map`/`std::set`/`unordered_map`s, and widgets whose children hold raw `parent`
+pointers back to `&game->main_interface.<member>`. Many of these are self-referential.
+
+Invariant: **a player's `main_interface` bytes are only ever live at the real address.**
+
+- *Switch to player P*: byte-exchange the live struct with P's stash. Every pointer inside
+  P's state (SSO buffers, map headers, widget parents, lambda captures) was created at the
+  live address, so it is valid again the moment the bytes are back there. The stash is
+  inert storage DF never sees.
+- *Create player P*: stash the resident bytes, run **DF's own constructor** in place at the
+  live address, take the fresh bytes as P's stash, put the resident bytes back. Nothing is
+  ever copied from another player, so no heap object gets two owners.
+- *Destroy player P*: swap P in, run **DF's own destructor** in place, put the resident back.
+
+Measured (`dfplex probe-fresh`): DF's constructor builds widget trees lazily (`info`,
+`settings`, `unit_selector` have 0 children until opened), so each player's trees are built
+by DF itself the first time that player opens the menu -- separate ownership by construction.
+DF's constructor leaves plain members uninitialized (the real `game` is in `.bss`, which
+the loader zero-fills), so creation is **zero-fill + constructor**. DF then applies a few
+startup defaults; measured with `dfplex probe-fresh FILE` (field diff vs the idle live
+state, `docs/scan/diff-title.tsv`, `docs/scan/diff-fort.tsv`) they are 20-odd scalars
+(`main_designation_selected=-1`, `bottom_mode_selected=-1`, `skill_*=true`, hover ids -1,
+two widget flags, `-30000` coords) plus the hover-instruction help texts, which are deep
+copied from the resident state. See `apply_startup_defaults()` in `src/uistate.cpp`.
+
+**Verified in a live fort (2026-11-22, `dfplex hotseat`):** create a second state; host
+opens Creatures, p2 opens Tasks and moves its camera; 5 round-trip swaps with frames
+rendering in between keep each player's panel and camera intact; destroying a state that
+had built widgets (DF's destructor) and recreating it works; no crashes.
+
+Other per-player globals swapped alongside (plain values unless noted):
+`window_x/y/z`, `cursor`, `selection_rect`, `gview->cur_textbox` (pointer into a widget
+tree), `enabler` mouse fields (`mouse_lbut/rbut/mbut`, `*_down`, `*_lift`, `tracking_on`),
+`enabler->last_text_input`, `gps->mouse_x/y`, `gps->precise_mouse_x/y`,
+`plotinfo->follow_unit/follow_item`, `game->minimap` update flags. Shared, not swapped: the
+map zoom and grid size (host's; per-player sizes are a later milestone, as in DFPlex's
+`grid_resize`).
+
+Dangling game pointers: units/buildings/jobs/items referenced from a stashed state may be
+freed while it is swapped out (DF only cleans the live copy). On swap-in, menus whose
+target object no longer exists must be closed/cleared before DF touches them. Start with the
+known ones (view_sheets unit/item/building, job_details, trade, stockpile cur_bld, civzone,
+building/construction buttons) and grow the list.
+
+### Finding DF's constructors (stripped binary)
+
+`dwarfort` is a non-PIE, stripped ELF. `game` is at 0x272af40 (DFHack symbols.xml).
+The static initializer at 0x538aab does `lea rbp,[game]; call 0x1334350` (gamest ctor) and
+`__cxa_atexit(0x1328c50, &game)` (gamest dtor). Inside them:
+`lea rdi,[this+0x78]; call 0x1331150` (main_interface ctor) and
+`lea rdi,[this+0x78]; call 0x1326500` (main_interface dtor). `src/df_native.cpp` checks the
+binary md5 and each function's first 16 bytes before use.
+
+## Threads and where per-player work runs
+
+DF 53 runs `mainloop()` (logic, input `feed`) and `render_things()` (fills `gps` buffers) on
+a simulation thread; the main thread handles SDL events and draws the previous frame's
+buffers (`renderer->display()`) concurrently with the next logic pass.
+
+All multiplexing runs on the simulation thread, in two places:
+
+```
+plugin_onupdate (between DF frames, core lock held):
+    for each remote player P with queued input:
+        swap_in(P); repair stale refs
+        apply P's input (mouse fields + feed(keys) on the fortress screen and its widgets)
+        record P's focus string and cursor; swap_out(P)
+
+viewscreen_dwarfmodest::render interpose (inside render_things, main thread blocked):
+    for each remote player P due a frame (input since the last pass, or unthrottled):
+        swap_in(P); clear gps; render(); widgets.render(); draw others' cursors + camera boxes
+        copy gps buffers + viewport layers -> P's frame
+        swap_out(P)
+    DF then renders the host's own view as usual.
+```
+
+Input must not be fed inside `render_things`: DF silently ignores keys fed to the fortress
+screen there (verified 2026-11-22 by feeding the *host's* own UI from the render hook --
+before and after DF's render, no effect -- versus from `plugin_onupdate`, which works).
+Milestone 3's tests passed with input fed in the render pass; why that stopped working
+later was not pinned down.
+Pause policy (from the original): one player's open menu must not pause everyone; dfplex
+owns the pause flag and restores it after each player.
+
+## Viewer: each remote player runs their own DF (decided 2026-11-22)
+
+Remote players run their own copy of DF + DFHack + dfplex in **client mode**. The host
+renders each player's view into DF's tile buffers and sends them; the client's DF draws
+them with DF's own renderer -- pixel-identical to the real game, the player's own
+keybindings, local sound possible, and no renderer to re-implement. Only the host needs
+the binary-specific constructor addresses; the client only touches documented DFHack
+structures.
+
+Per frame, per remote player, the host captures every buffer the renderer reads (gps
+interface layers + main viewport layers), XOR-deltas it against what that player last
+received, deflates it, and sends it. The client inflates, un-XORs and writes the buffers
+into its own gps from a full-screen DFHack screen; DF's renderer does the rest. Input goes
+the other way as DF-level events (interface_key sets from the client's own keybindings,
+mouse tile/pixel position and buttons, text input), which the host replays into that
+player's swapped-in state.
+
+Known catches: (1) a client sitting on its title screen has not loaded the host world's
+graphics, so textures must be synced on connect (host sends the tile sheets the client is
+missing; client registers them and translates texpos ids); (2) the client's grid and
+viewport size must match what the host rendered -- first version requires matching window
+size, per-player sizes later (the original did per-player `grid_resize`).
+
+Transport: cpp-httplib 0.67 (vendored, MIT) WebSocket, so a browser viewer can reuse the
+same protocol later.
+
+Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a JS port of
+`g_src/renderer_2d.hpp`, so friends without DF can join from a link.
+
+## Milestones
+
+1. **Hotseat** -- per-player UI state create/swap/destroy in one DF window. DONE.
+2. **Viewer link** -- `dfplex host` / `dfplex join`; host captures its own frame after DF
+   renders it and streams it; client DF displays it (texture sync, buffer transfer);
+   client input drives the host UI. DONE (2026-11-22): a saved frame replays on a client
+   with 0 differing pixels (960,000 compared); live stream at ~30 fps with XOR-delta+zlib;
+   lazy texture fetch (~1,000 tiles per screen); client keys and mouse clicks drive the
+   host UI.
+3. **Per-player views** -- each connected client gets its own UI state; host renders one
+   extra pass per player in the render hook and streams each player their own frame. DONE
+   (2026-11-22): `viewscreen_dwarfmodest::render` interpose (priority 200, outside DFHack's
+   overlay so players get overlays too) swaps each player's UI state in, replays their input,
+   renders, captures, swaps back, restoring the host's mouse and zoom. Verified: host on
+   Creatures/Work orders while the client independently opens Tasks/Places, moves its camera,
+   goes down a z-level and designates digging (6 tiles appear in the shared world); per-player
+   minimap (captured during the player's pass); per-player DFHack overlays; stale pointers
+   repaired on swap-in (client's stockpile panel closes cleanly when the host deletes the
+   stockpile); 20 s with the game running: host 100 fps / 49 gfps, client ~30 captures/s,
+   only changed frames sent.
+   Needs DFHack to export `Gui::clearFocusStringCache` (one-word patch applied to the local
+   DFHack build, `patches/dfhack-export-clearFocusStringCache.patch`; to be proposed upstream). Without it, DFHack's per-viewscreen focus-string
+   cache answers for the host during player passes (overlay widgets/input routing).
+4. **Hardening** -- in progress.
+   DONE (2026-11-22):
+   - client matches the host's window size and zoom automatically on join (resizes its own
+     window -- SDL resize + synthetic SDL_WINDOWEVENT_RESIZED, the only event DF reacts to --
+     and sets the zoom the way DF does) and restores its own on leave; mismatched interface
+     scale is explained instead. 19 join/leave cycles with resizing, clean.
+   - `dfhack-config/dfplex.json`: port, bind, password, max_players; hello carries a password
+     (protocol v2); wrong/missing password and full server are refused with a reason.
+   - presence: every participant's cursor drawn as a colored marker + name on everyone else's
+     map (and in the host's window).
+   - idle players (game paused, no input, unchanged frames) are re-rendered 2x/s instead of
+     ~30x/s.
+   - client never calls cpp-httplib from DF's threads (its thread_local random_device for
+     WebSocket masking would pin the plugin in memory, making hot reload keep old code).
+   - other participants' camera boxes drawn on everyone's minimap in their color (and on the
+     host's), next to DF's own box.
+   - player input applied from `plugin_onupdate` instead of the render pass (see Threads).
+   - frame protocol v3: platform-independent wire widths. DF's `long` interface arrays
+     (8 bytes on Linux, 4 on Windows) travel as int32, so Linux and Windows peers interoperate.
+   - Windows build: `tools/build-win64` cross-builds DFHack + dfplex with DFHack's MSVC
+     docker image (output in `dfhack/build/win64-cross/output`; a Wine `cl.exe` can hang at
+     0% CPU -- stop the container and rerun, the build resumes). Verified 2026-11-22: builds
+     and links (`dfplex.plug.dll`, imports only dfhack/CRT/WS2_32; zlib static), exports the
+     standard plugin entry points; DFHack's loader only requires matching ABI and version
+     string, so the DLL alone drops into a stock Steam DFHack 53.17-r1
+     (`dist/dfplex-win64-53.17-r1.zip`). Not yet run on Windows. On Windows dfplex can join;
+     hosting player UIs needs the Windows addresses of `main_interface`'s
+     constructor/destructor (not done), and the gps texture constant tables
+     (`gen/gps_layout.h`, Linux layout) are skipped.
+   - event logs (`dfplex HH:MM:SS ...` lines in stderr.log): host logs connections, refusals
+     with reason (client protocol/texture base on mismatch), joins, UI-state creation and
+     departures (cause, duration, traffic); client logs each connection step, window/zoom
+     matching and on-screen messages, flushed per line so a crash leaves its last step.
+   - Windows crash mapping: the Windows dfplex is built with `/Z7` + `/DEBUG /MAP` (`/Zi`
+     fails under Wine, C1902); each shipped DLL is archived with its PDB and map in
+     `dist/symbols/<build>/`, and `tools/winsym OFFSET` turns an Event Viewer "Fault offset"
+     into the dfplex function.
+   - players can't reach DF's options menu (Esc at the top level sends LEAVESCREEN *and*
+     OPTIONS; or the gear button): its Save / Save and quit / Retire / Abandon act on the
+     host's game and its Settings / Key bindings are the host's. A player's "quit" shut the
+     host down (2026-11-22). The host closes the menu right after the input that opened it
+     (only the help guide is allowed) and sends S_NOTICE; the client shows "Enter: leave the
+     game, Esc: stay" -- so Esc at the top level is now the natural way out.
+   - the `dfplex` command's hotkey guard is `Gui::anywhere_hotkey`: DFHack's default allows
+     plugin hotkeys only with a world loaded, so Ctrl-Shift-L never fired on a client that
+     joined from the title screen (a Windows tester had to force-close DF).
+   - per-player display toggles DF keeps in global settings: SHOW_RAMP_ARROWS (key r) is part
+     of each player's swapped view globals.
+   - per-player window size and zoom (2026-11-23). A client reports its window (C_LAYOUT:
+     grid, pixels, interface tile size) to a host advertising F_LAYOUT in S_WELCOME; the host
+     gives that player a screenset::Set -- their own gps interface/top layers, 9 viewports
+     (also replaced in gps->viewport), dims, clipping, init.display.grid, pixel/tile sizes,
+     zoom, force_full_display_count and top_in_use -- allocated like gps_allocate() and
+     set_dims_and_allocate(), and swapped into gps alongside their UI state. DF and DFHack then
+     lay out every panel for that player's window (verified: clicks at rows that exist only in
+     the player's taller window work; DF popups placed for their width). Details:
+     - Swapping gps outside render_things races DF's main thread, which displays frames
+       concurrently with logic and reads gps -- after every render command, even ones where
+       the simulation thread did not render (ENABLERFLAG_RENDER unset). The display is fenced
+       with a mutex: vmethod hooks on renderer_2d take it in tidy_tile_cache() (do_frame calls
+       it right before display()) and release it in render() (the present right after);
+       plugin_onupdate holds it (try_lock_for 25 ms) while feeding input to players with sets,
+       and skips while a viewport reshape is pending (only the simulation thread requests
+       those). Rejected on the way: main-thread CoreSuspender (DFHack asserts against it);
+       parking the main thread in a render callback (the frame-capped simulation thread then
+       waits for the main thread); counting renders vs presents (missed displays without a
+       render: with two players the host displayed a player's buffers once -- garbled UI,
+       black map until a full redraw). Input latency ~0.1-0.2 s. A host window resize in that
+       window is detected (Set::hijacked) and recovered from.
+     - Zoom keys of a player with a set are handled by dfplex (DF's 64..256, step 32); DF's own
+       handler would flag the host's viewports for reshaping.
+     - DF repaints every interface element each frame but erases last frame's from memory in
+       the shared fortress screen, so each player frame starts from a cleared interface.
+     - DFHack overlay widgets are re-laid-out for the player's size around their pass (Lua, as
+       reposition_widgets() but without its full-redraw request).
+     - minimap.mustmake makes DF redraw the whole screen; it was set on every UI swap (full
+       redraws every frame for host and players). Now only when the z-level differs.
+     - Clients without F_LAYOUT support (or hosts without it) keep the old behaviour: the client
+       resizes its window to the host's.
+   - verified 2026-11-23 with two clients at once (1440x900 and 1280x720, zooms 160 and 224,
+     host 1200x800 at 192) and a client at 150% interface scale (12x18 px tiles): independent
+     menus, cameras, zooms; clicks hit-tested at each player's own layout; 49 inputs from each
+     in a burst without disturbing the host. Host ~48 gfps alone, 46 with one player, 40 with
+     two (one extra DF render per player per frame).
+   TODO: Windows host support, chat, packaging/installing into the user's Steam DF, upstream
+   the DFHack export, help popups opened by the host pause everyone (DF behavior).

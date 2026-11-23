@@ -1,0 +1,1117 @@
+#include "net.h" // first: winsock2 before windows.h
+
+#include "host.h"
+
+#include "log.h"
+
+#include "codec.h"
+#include "config.h"
+#include "frame.h"
+#include "gpsconst.h"
+#include "presence.h"
+#include "screenset.h"
+#include "window.h"
+#include "protocol.h"
+#include "textures.h"
+#include "uistate.h"
+#include "uivalid.h"
+
+#include "ColorText.h"
+#include "LuaTools.h"
+#include "PluginManager.h"
+#include "modules/DFSDL.h"
+#include "modules/Gui.h"
+#include "modules/World.h"
+#include "VTableInterpose.h"
+
+#include "df/enabler.h"
+#include "df/gamest.h"
+#include "df/minimapst.h"
+#include "df/global_objects.h"
+#include "df/renderer_2d.h"
+#include "df/options_context_type.h"
+#include "df/options_interfacest.h"
+#include "df/graphic.h"
+#include "df/interface_key.h"
+#include "df/viewscreen.h"
+#include "df/viewscreen_dwarfmodest.h"
+
+
+#include <SDL_surface.h>
+
+#include <array>
+#include <cstdio>
+#ifdef _WIN32
+#  include <windows.h>
+#else
+#  include <dlfcn.h>
+#endif
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <unordered_map>
+
+using df::global::enabler;
+using df::global::gps;
+
+namespace dfplex::host {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+constexpr auto kFrameInterval = std::chrono::milliseconds(33); // ~30 fps cap
+constexpr size_t kMaxTexturesPerUpdate = 512;
+constexpr size_t kMaxQueuedInputs = 256;
+constexpr int32_t kMinZoom = 64, kMaxZoom = 256, kZoomStep = 32; // DF's map zoom range (measured)
+
+struct Conn {
+    int id = 0;
+    std::string name, addr;
+    httplib::ws::WebSocket *ws = nullptr; // valid while the handler runs
+
+    std::mutex mu;
+    std::condition_variable cv;
+    // simulation thread -> writer
+    std::shared_ptr<const std::vector<uint8_t>> frame; // latest raw frame not yet sent
+    std::deque<std::string> outbox;                     // encoded control messages
+    bool can_send_frame = true;                         // previous frame acknowledged
+    bool need_keyframe = false;                         // client lost delta sync
+    bool closed = false;
+    // reader -> simulation thread
+    std::deque<proto::Input> inputs;
+    std::vector<int64_t> tex_requests;
+    // simulation thread only
+    bool consts_sent = false;
+    // textures this client has: id -> fingerprint of what was sent (to detect DF redrawing a
+    // texture in place, e.g. the minimap, or reusing a freed id for something else)
+    std::unordered_map<int64_t, uint64_t> sent_tex;
+    std::vector<int64_t> recheck_order;
+    size_t recheck_pos = 0;
+    // per-player view (simulation thread only): this player's own DF UI state, swapped in
+    // for their render pass, and their last known mouse state (for hover/drag between events)
+    uistate::State ui;
+    std::string ui_error;
+    struct Mouse {
+        int32_t x = -1, y = -1, px = -1, py = -1;
+        int8_t tracking = 0, lbut_down = 0, rbut_down = 0, mbut_down = 0;
+    } mouse;
+    Clock::time_point last_pass{};
+    std::atomic<int> idle_frames{0}; // consecutive captured frames the writer found unchanged
+    bool dirty = false;              // input applied since this player's last render pass
+    Clock::time_point active_until{}; // full frame rate until then (DF shows some results of
+                                      // input a frame or two later, e.g. a panel's contents)
+    std::string focus; // DF focus string of this player's view, as of their last pass
+    presence::Cursor cursor; // last known map cursor (drawn in everyone else's view)
+    uivalid::Refs refs;     // game objects this player's stashed state refers to (by id)
+    std::string last_repair; // panels closed on swap-in because their object was destroyed
+    // Textures DF redraws per view (the minimap's camera box): captured during this player's
+    // pass, excluded from the generic re-check (which only ever sees the host's version)
+    // per-player window (F_LAYOUT clients): their own screen buffers, swapped into gps with
+    // their UI state; built on the simulation thread from the layout the client reports
+    std::optional<screenset::Layout> wanted_layout; // guarded by mu (set by the reader)
+    screenset::Set screens;                         // simulation thread only
+    int32_t zoom = 192;                             // this player's map zoom
+    std::string layout_error;                       // last screen-set failure (logged once)
+    Clock::time_point joined_at = Clock::now();
+    // stats
+    std::atomic<uint64_t> frames_sent{0}, bytes_sent{0}, tex_changed{0}, passes{0}, captured{0}, identical{0}, inputs_rx{0};
+};
+
+std::mutex g_mu; // guards g_conns, g_next_id
+std::vector<std::shared_ptr<Conn>> g_conns;
+int g_next_id = 1;
+
+std::unique_ptr<httplib::Server> g_server;
+std::thread g_server_thread;
+std::atomic<bool> g_running{false};
+std::string g_bind;
+int g_port = 0;
+std::string g_password;
+int g_max_players = 8;
+
+std::vector<std::shared_ptr<Conn>> conns() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return g_conns;
+}
+
+// Host event log: connections, refusals, joins and departures -- the only record the host
+// keeps of what a remote client did.
+void log_event(const std::string &what) { dfplex::log(what); }
+
+std::string who(const Conn &c) {
+    return "'" + c.name + "' (#" + std::to_string(c.id) + ", " + c.addr + ")";
+}
+
+void push_msg(Conn &c, std::string msg) {
+    {
+        std::lock_guard<std::mutex> lk(c.mu);
+        c.outbox.push_back(std::move(msg));
+    }
+    c.cv.notify_one();
+}
+
+bool send(Conn &c, const std::string &m) {
+    c.bytes_sent += m.size();
+    return c.ws->send(m.data(), m.size());
+}
+
+void writer_loop(std::shared_ptr<Conn> c) {
+    std::vector<uint8_t> last, delta;
+    uint32_t seq = 0;
+    for (;;) {
+        std::shared_ptr<const std::vector<uint8_t>> f;
+        std::deque<std::string> msgs;
+        {
+            std::unique_lock<std::mutex> lk(c->mu);
+            c->cv.wait(lk, [&] { return c->closed || !c->outbox.empty() || (c->frame && c->can_send_frame); });
+            if (c->closed)
+                return;
+            msgs.swap(c->outbox);
+            if (c->need_keyframe) {
+                last.clear();
+                c->need_keyframe = false;
+            }
+            if (c->frame && c->can_send_frame) {
+                f = std::move(c->frame);
+                c->frame.reset();
+            }
+        }
+        for (auto &m : msgs)
+            if (!send(*c, m))
+                goto broken;
+        if (!f)
+            continue;
+        if (last.size() == f->size() && std::memcmp(last.data(), f->data(), f->size()) == 0) {
+            ++c->identical;
+            ++c->idle_frames;
+            continue; // unchanged: send nothing, still free to send the next one
+        }
+        c->idle_frames = 0;
+        {
+            bool is_delta = last.size() == f->size();
+            const uint8_t *src = f->data();
+            if (is_delta) {
+                delta.resize(f->size());
+                codec::xor_bytes(delta.data(), f->data(), last.data(), f->size());
+                src = delta.data();
+            }
+            proto::Writer w(proto::S_FRAME);
+            w.put(++seq).put(uint8_t(is_delta)).put(uint32_t(f->size()));
+            codec::compress_append(src, f->size(), w.data());
+            last.assign(f->begin(), f->end());
+            {
+                std::lock_guard<std::mutex> lk(c->mu);
+                c->can_send_frame = false; // wait for C_ACK
+            }
+            if (!send(*c, w.data()))
+                goto broken;
+            ++c->frames_sent;
+        }
+    }
+broken:
+    std::lock_guard<std::mutex> lk(c->mu);
+    c->closed = true;
+}
+
+void reject(httplib::ws::WebSocket &ws, const std::string &why) {
+    proto::Writer w(proto::S_REJECT);
+    w.str(why);
+    ws.send(w.data().data(), w.data().size());
+    ws.close();
+}
+
+void handle(const httplib::Request &req, httplib::ws::WebSocket &ws) {
+    const std::string addr = req.remote_addr + ":" + std::to_string(req.remote_port);
+    log_event("connection from " + addr);
+    ws.set_read_timeout(10);
+    std::string msg;
+    if (ws.read(msg) != httplib::ws::Binary) {
+        log_event(addr + " closed or timed out before saying hello");
+        return;
+    }
+    proto::Reader r(msg);
+    std::string name = "?";
+    auto refuse = [&](const std::string &why, const std::string &detail = {}) {
+        log_event("refused '" + name + "' from " + addr + ": " + why + (detail.empty() ? "" : " [" + detail + "]"));
+        reject(ws, why);
+    };
+    if (r.type() != proto::C_HELLO)
+        return refuse("protocol error: expected hello");
+    uint16_t version = r.get<uint16_t>();
+    int64_t base = r.get<int64_t>();
+    int32_t dimx = r.get<int32_t>(), dimy = r.get<int32_t>(), zoom = r.get<int32_t>();
+    name = r.str();
+    std::string password = r.str();
+    if (!r.ok() || version != proto::kVersion)
+        return refuse("dfplex version mismatch (host protocol " + std::to_string(proto::kVersion) + ")",
+                      "client protocol " + std::to_string(version));
+    if (base != textures::base_count())
+        return refuse("different Dwarf Fortress version or graphics settings than the host",
+                      "client texture base " + std::to_string(base) + ", host " +
+                          std::to_string(textures::base_count()));
+    // the client adapts its window and zoom to the frames
+    if (!g_password.empty() && password != g_password)
+        return refuse(password.empty() ? "this host needs a password: dfplex join HOST NAME PASSWORD"
+                                       : "wrong password");
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        int active = 0;
+        for (auto &other : g_conns)
+            active += !other->closed;
+        if (active >= g_max_players)
+            return refuse("the host is full (" + std::to_string(g_max_players) + " players)");
+    }
+    auto c = std::make_shared<Conn>();
+    c->ws = &ws;
+    c->name = name.empty() ? "player" : name.substr(0, 32);
+    c->addr = addr;
+    c->zoom = std::clamp((zoom + 16) / 32 * 32, kMinZoom, kMaxZoom); // start at their own zoom
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        c->id = g_next_id++;
+        g_conns.push_back(c);
+    }
+    log_event(who(*c) + " joined (client grid " + std::to_string(dimx) + "x" + std::to_string(dimy) +
+              ", zoom " + std::to_string(zoom) + ")");
+    {
+        proto::Writer w(proto::S_WELCOME);
+        w.put(proto::kVersion).str("connected to dfplex host as '" + c->name + "'").put(uint32_t(proto::F_LAYOUT));
+        send(*c, w.data());
+    }
+
+    std::thread writer(writer_loop, c);
+    ws.set_read_timeout(1);
+    std::string why = "host stopped hosting";
+    while (g_running) {
+        auto res = ws.read(msg);
+        if (res == httplib::ws::Timeout)
+            continue;
+        if (res == httplib::ws::Fail) {
+            why = "connection closed by the client or lost";
+            break;
+        }
+        {
+            std::lock_guard<std::mutex> lk(c->mu);
+            if (c->closed) {
+                why = "sending to the client failed";
+                break;
+            }
+        }
+        if (res != httplib::ws::Binary || msg.empty())
+            continue;
+        proto::Reader m(msg);
+        switch (m.type()) {
+        case proto::C_ACK: {
+            m.get<uint32_t>();
+            uint8_t need_key = m.get<uint8_t>();
+            std::lock_guard<std::mutex> lk(c->mu);
+            c->can_send_frame = true;
+            if (need_key)
+                c->need_keyframe = true;
+            c->cv.notify_one();
+            break;
+        }
+        case proto::C_TEXREQ: {
+            uint32_t n = m.get<uint32_t>();
+            std::lock_guard<std::mutex> lk(c->mu);
+            for (uint32_t i = 0; i < n && m.ok() && c->tex_requests.size() < 1u << 20; ++i)
+                c->tex_requests.push_back(m.get<int64_t>());
+            break;
+        }
+        case proto::C_LAYOUT: {
+            screenset::Layout l;
+            l.dimx = m.get<int32_t>();
+            l.dimy = m.get<int32_t>();
+            l.pixel_x = m.get<int32_t>();
+            l.pixel_y = m.get<int32_t>();
+            l.tile_x = m.get<int32_t>();
+            l.tile_y = m.get<int32_t>();
+            if (m.ok()) {
+                std::lock_guard<std::mutex> lk(c->mu);
+                c->wanted_layout = l;
+            }
+            break;
+        }
+        case proto::C_INPUT: {
+            proto::Input in;
+            ++c->inputs_rx;
+            if (in.read(m)) {
+                std::lock_guard<std::mutex> lk(c->mu);
+                if (c->inputs.size() < kMaxQueuedInputs)
+                    c->inputs.push_back(std::move(in));
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(c->mu);
+        c->closed = true;
+        c->ws = nullptr;
+    }
+    c->cv.notify_all();
+    writer.join();
+    auto secs = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - c->joined_at).count();
+    log_event(who(*c) + " left: " + why + " after " + std::to_string(secs) + " s (" +
+              std::to_string(c->frames_sent.load()) + " frames, " + std::to_string(c->bytes_sent.load() / 1024) +
+              " KB sent, " + std::to_string(c->inputs_rx.load()) + " inputs received)");
+    // The simulation thread removes the connection (after destroying its UI state with DF's
+    // destructor, which must not run on this thread).
+}
+
+// ---- per-player input ------------------------------------------------------------------
+
+bool blocked_for_players(df::interface_key k) {
+    using K = df::interface_key;
+    // zoom is global (and reallocates the map viewports, breaking every client's frame size);
+    // the world map pushes a screen that everyone would share
+    return k == K::ZOOM_IN || k == K::ZOOM_OUT || k == K::D_WORLD;
+}
+
+void remember_mouse(Conn::Mouse &m, const proto::Input &in) {
+    m.x = in.mouse_x;
+    m.y = in.mouse_y;
+    m.px = in.precise_x;
+    m.py = in.precise_y;
+    m.tracking = in.tracking;
+    m.lbut_down = in.lbut_down;
+    m.rbut_down = in.rbut_down;
+    m.mbut_down = in.mbut_down;
+}
+
+void apply_mouse(const Conn::Mouse &m) {
+    gps->mouse_x = m.x;
+    gps->mouse_y = m.y;
+    gps->precise_mouse_x = m.px;
+    gps->precise_mouse_y = m.py;
+    enabler->tracking_on = m.tracking;
+    enabler->mouse_lbut_down = m.lbut_down;
+    enabler->mouse_rbut_down = m.rbut_down;
+    enabler->mouse_mbut_down = m.mbut_down;
+    enabler->mouse_lbut = enabler->mouse_rbut = enabler->mouse_mbut = 0;
+}
+
+// Feeds one input event to `screen` the way DF's interfacest::loop() does. Players with their
+// own screen set zoom only their own view: dfplex handles their zoom keys (DF's own handler
+// would flag the *host's* viewports for reshaping on the main thread).
+void feed_input(df::viewscreen *screen, Conn &c, const proto::Input &in) {
+    auto &m = c.mouse;
+    bool own_zoom = !c.screens.empty();
+    for (auto k : in.keys) {
+        if (!own_zoom)
+            break;
+        if (k == int32_t(df::interface_key::ZOOM_IN))
+            c.zoom = std::min(kMaxZoom, c.zoom + kZoomStep);
+        else if (k == int32_t(df::interface_key::ZOOM_OUT))
+            c.zoom = std::max(kMinZoom, c.zoom - kZoomStep);
+    }
+    remember_mouse(m, in);
+    apply_mouse(m);
+    enabler->mouse_lbut = in.lbut;
+    enabler->mouse_rbut = in.rbut;
+    enabler->mouse_mbut = in.mbut;
+    enabler->last_text_input.fill(0);
+    std::memcpy(enabler->last_text_input.data(), in.text.data(),
+                std::min(in.text.size(), enabler->last_text_input.size() - 1));
+    std::set<df::interface_key> era;
+    for (auto k : in.keys)
+        if (!blocked_for_players(df::interface_key(k)))
+            era.insert(df::interface_key(k));
+    if (!era.empty() || in.lbut || in.rbut || in.mbut || !in.text.empty()) {
+        screen->widgets.feed(&era);
+        screen->feed(&era);
+    }
+    enabler->mouse_lbut = enabler->mouse_rbut = enabler->mouse_mbut = 0;
+    enabler->last_text_input[0] = 0;
+}
+
+// Host-side input state saved around player passes.
+struct HostInputState {
+    int32_t mx, my, pmx, pmy;
+    int8_t tracking, lbut, rbut, mbut, lbut_down, rbut_down, mbut_down;
+    std::array<uint8_t, 32> text;
+    int32_t zoom;
+    bool reshape;
+
+    void save() {
+        mx = gps->mouse_x; my = gps->mouse_y; pmx = gps->precise_mouse_x; pmy = gps->precise_mouse_y;
+        tracking = enabler->tracking_on;
+        lbut = enabler->mouse_lbut; rbut = enabler->mouse_rbut; mbut = enabler->mouse_mbut;
+        lbut_down = enabler->mouse_lbut_down; rbut_down = enabler->mouse_rbut_down;
+        mbut_down = enabler->mouse_mbut_down;
+        std::memcpy(text.data(), enabler->last_text_input.data(), text.size());
+        zoom = gps->viewport_zoom_factor;
+        reshape = gps->main_thread_requesting_reshape;
+    }
+    void restore() {
+        gps->mouse_x = mx; gps->mouse_y = my; gps->precise_mouse_x = pmx; gps->precise_mouse_y = pmy;
+        enabler->tracking_on = tracking;
+        enabler->mouse_lbut = lbut; enabler->mouse_rbut = rbut; enabler->mouse_mbut = mbut;
+        enabler->mouse_lbut_down = lbut_down; enabler->mouse_rbut_down = rbut_down;
+        enabler->mouse_mbut_down = mbut_down;
+        std::memcpy(enabler->last_text_input.data(), text.data(), text.size());
+        gps->viewport_zoom_factor = zoom;
+        gps->main_thread_requesting_reshape = reshape;
+    }
+};
+
+// Cheap identity of a texture's current pixels: surface pointer + hash of its raw bytes.
+uint64_t fingerprint(int64_t id) {
+    if (!enabler || id < 0 || id >= (int64_t)enabler->textures.raws.size())
+        return 0;
+    auto *surf = static_cast<SDL_Surface *>(enabler->textures.raws[id]);
+    if (!surf || !surf->pixels)
+        return 0;
+    uint64_t x = 1469598103934665603ull ^ reinterpret_cast<uintptr_t>(surf);
+    const size_t row = size_t(surf->w) * surf->format->BytesPerPixel;
+    for (int y = 0; y < surf->h; ++y) {
+        auto *p = static_cast<const uint64_t *>(static_cast<const void *>(
+            static_cast<const uint8_t *>(surf->pixels) + size_t(y) * surf->pitch));
+        for (size_t i = 0; i < row / 8; ++i)
+            x = (x ^ p[i]) * 1099511628211ull;
+    }
+    return x;
+}
+
+std::string texture_message(Conn &c, const std::vector<int64_t> &ids);
+
+// Re-checks a rotating slice of the textures this client has; queues changed ones for resend.
+void recheck_textures(Conn &c) {
+    constexpr size_t kBudgetBytes = 512 * 1024; // per update tick
+    if (c.recheck_order.empty())
+        return;
+    size_t spent = 0, n = 0;
+    std::vector<int64_t> changed;
+    while (spent < kBudgetBytes && n < c.recheck_order.size()) {
+        if (c.recheck_pos >= c.recheck_order.size())
+            c.recheck_pos = 0;
+        int64_t id = c.recheck_order[c.recheck_pos++];
+        ++n;
+        if (!c.ui.empty() && id == df::global::game->minimap.texpos)
+            continue; // per-view texture, sent from this player's own render pass
+        auto *surf = static_cast<SDL_Surface *>(enabler->textures.raws[id]);
+        spent += surf ? size_t(surf->pitch) * surf->h + 64 : 64;
+        uint64_t fp = fingerprint(id);
+        if (fp != c.sent_tex[id])
+            changed.push_back(id);
+    }
+    if (!changed.empty()) {
+        c.tex_changed += changed.size();
+        std::lock_guard<std::mutex> lk(c.mu);
+        c.tex_requests.insert(c.tex_requests.end(), changed.begin(), changed.end());
+    }
+}
+
+void serve_textures(Conn &c) {
+    std::vector<int64_t> ids;
+    {
+        std::lock_guard<std::mutex> lk(c.mu);
+        size_t n = std::min(c.tex_requests.size(), kMaxTexturesPerUpdate);
+        ids.assign(c.tex_requests.begin(), c.tex_requests.begin() + n);
+        c.tex_requests.erase(c.tex_requests.begin(), c.tex_requests.begin() + n);
+    }
+    if (ids.empty())
+        return;
+    push_msg(c, texture_message(c, ids));
+}
+
+// Encodes the current pixels of `ids` as one S_TEXTURES message, recording what was sent.
+std::string texture_message(Conn &c, const std::vector<int64_t> &ids) {
+    proto::Writer w(proto::S_TEXTURES);
+    w.put(uint32_t(ids.size()));
+    std::vector<uint8_t> pixels;
+    std::vector<uint32_t> px;
+    for (auto id : ids) {
+        int tw = 0, th = 0;
+        if (!textures::read_rgba(id, tw, th, px)) {
+            tw = th = 0;
+            px.clear();
+        }
+        w.put(id).put(int32_t(tw)).put(int32_t(th));
+        auto [it, fresh] = c.sent_tex.insert_or_assign(id, fingerprint(id));
+        if (fresh)
+            c.recheck_order.push_back(id);
+        auto *b = reinterpret_cast<const uint8_t *>(px.data());
+        pixels.insert(pixels.end(), b, b + px.size() * 4);
+    }
+    w.put(uint32_t(pixels.size()));
+    codec::compress_append(pixels.data(), pixels.size(), w.data(), 6);
+    return std::move(w.data());
+}
+
+// ---- per-player render passes ----------------------------------------------------------
+
+// DFHack caches focus strings per viewscreen pointer until its next update tick. Every player
+// shares the host's viewscreen_dwarfmodest, so after swapping UI states that cache would answer
+// for the wrong player (DFHack's overlay uses it to pick which widgets render and take input).
+// Gui::clearFocusStringCache is not exported by stock DFHack 53.17-r1 (DFHack patch pending);
+// call it when available.
+void clear_focus_cache() {
+    using fn_t = void (*)();
+#ifdef _WIN32
+    static fn_t fn = reinterpret_cast<fn_t>(
+        GetProcAddress(GetModuleHandleA("dfhack.dll"), "?clearFocusStringCache@Gui@DFHack@@YAXXZ"));
+#else
+    static fn_t fn = reinterpret_cast<fn_t>(dlsym(RTLD_DEFAULT, "_ZN6DFHack3Gui21clearFocusStringCacheEv"));
+#endif
+    if (fn)
+        fn();
+}
+
+presence::Cursor g_host_cursor; // the host's cursor this frame (simulation thread)
+std::vector<presence::Cursor> g_fake_cursors; // dev: injected participants (`dfplex fake-cursor`)
+
+
+// Destroys a connection's UI state with DF's destructor (simulation thread / core held).
+void drop_ui(Conn &c) {
+    c.screens.destroy();
+    if (c.ui.empty())
+        return;
+    std::string err;
+    if (!uistate::destroy(c.ui, err))
+        c.ui.mi.reset(); // cannot run DF's destructor: leak the heap objects rather than crash
+}
+
+// Is a pass worth doing for this player now? (queued input, or the writer wants a frame)
+bool wants_pass(Conn &c, Clock::time_point now) {
+    std::lock_guard<std::mutex> lk(c.mu);
+    if (c.closed || c.ui.empty())
+        return false;
+    if (c.dirty && c.can_send_frame && !c.frame)
+        return true; // show the result of input right away
+    // Paused game, no input and nothing changed lately: this player's view is static, so an
+    // extra full render ~30 times a second is wasted work. Re-check twice a second instead.
+    auto interval = kFrameInterval;
+    if (*df::global::pause_state && c.idle_frames >= 2 && now >= c.active_until)
+        interval = std::chrono::milliseconds(500);
+    return c.can_send_frame && !c.frame && now - c.last_pass >= interval;
+}
+
+// DF's options menu (Esc at the top level, or the gear button) saves, quits, retires or
+// abandons the *host's* game and edits the host's settings and key bindings -- players must
+// not reach it (a player's "quit" once shut the host down). Only its help guide is allowed.
+// Call with the player's state live, right after each fed input, so no later input in the
+// same batch can click anything in the menu. The client is told, and offers to leave.
+void block_host_only_menus(Conn &c) {
+    auto &opt = df::global::game->main_interface.options;
+    if (!opt.open || opt.context == df::options_context_type::MAIN_DWARF_HELP)
+        return;
+    log_event(who(c) + " tried to open the options menu (context " + std::to_string(int(opt.context)) +
+              "); blocked");
+    opt.open = false;
+    opt.context = df::options_context_type::NONE;
+    opt.fort_retirement_confirm = opt.fort_abandon_confirm = opt.fort_quit_without_saving_confirm = false;
+    proto::Writer w(proto::S_NOTICE);
+    w.put(uint8_t(proto::N_LEAVE_PROMPT))
+        .str("The options menu (save, settings, quit) belongs to the host.");
+    push_msg(c, std::move(w.data()));
+}
+
+// ---- when may a player's screen set be live outside render_things? ----------------------
+// DF's main thread displays frames concurrently with the simulation thread's logic passes
+// (which run plugin_onupdate) and reads gps while doing so -- after every render command, even
+// when the simulation thread did not render (ENABLERFLAG_RENDER unset). Input must be fed from
+// plugin_onupdate (DF ignores input fed inside render_things). So the display is fenced with
+// g_display_mu: hooks on the renderer take it right before display() (tidy_tile_cache(), which
+// do_frame calls just before) and release it at the present right after (render()); the
+// simulation thread holds it while a player's screen set is swapped into gps. Neither side
+// waits for the other while holding it. Viewport reshapes (just before tidy_tile_cache) only
+// happen when main_thread_requesting_reshape is set -- and only the simulation thread sets it,
+// so swapping is skipped while it is. A host window resize can still reallocate gps meanwhile;
+// Set::hijacked() catches that.
+std::timed_mutex g_display_mu;
+bool g_display_locked = false;     // main thread holds g_display_mu (main thread only)
+std::atomic<int> g_in_renderer_hooks{0};
+
+struct renderer_display_hook : df::renderer_2d {
+    typedef df::renderer_2d interpose_base;
+    DEFINE_VMETHOD_INTERPOSE(void, tidy_tile_cache, ()) { // display() follows
+        ++g_in_renderer_hooks;
+        if (!g_display_locked) {
+            g_display_mu.lock();
+            g_display_locked = true;
+        }
+        INTERPOSE_NEXT(tidy_tile_cache)();
+        --g_in_renderer_hooks;
+    }
+    DEFINE_VMETHOD_INTERPOSE(void, render, ()) { // the present: display() is done
+        ++g_in_renderer_hooks;
+        if (g_display_locked) {
+            g_display_locked = false;
+            g_display_mu.unlock();
+        }
+        INTERPOSE_NEXT(render)();
+        --g_in_renderer_hooks;
+    }
+};
+IMPLEMENT_VMETHOD_INTERPOSE(renderer_display_hook, tidy_tile_cache);
+IMPLEMENT_VMETHOD_INTERPOSE(renderer_display_hook, render);
+
+// DFHack's overlay plugin lays its widgets out for the window size it sees in its own
+// plugin_onupdate -- the host's. While a player of another size is live, lay them out for that
+// size (for their render and for hit-testing their clicks), and back for the host afterwards.
+// Same as overlay.lua's reposition_widgets(), minus its request for a full redraw of the next
+// frame (which, twice per player pass, would make DF redraw everything all the time).
+constexpr const char *kRelayoutLua = R"(
+local ov = require('plugins.overlay')
+local gui = require('gui')
+local full = gui.ViewRect{rect=gui.mkdims_wh(0, 0, dfhack.screen.getWindowSize())}
+local scaled = gui.ViewRect{rect=gui.get_interface_rect()}
+for _, entry in pairs(ov.get_state().db) do
+    local w = entry.widget
+    w:updateLayout(w.fullscreen and full or scaled)
+end
+)";
+
+void relayout_overlays() {
+    auto *plug = DFHack::Core::getInstance().getPluginManager()->getPluginByName("overlay");
+    if (!plug || !plug->is_enabled())
+        return;
+    auto &core = DFHack::Core::getInstance();
+    lua_State *L = core.getLuaState();
+    static int fn_ref = LUA_NOREF; // the compiled chunk, kept in the Lua registry
+    DFHack::Lua::StackUnwinder top(L);
+    if (fn_ref == LUA_NOREF) {
+        if (luaL_loadstring(L, kRelayoutLua) != LUA_OK) {
+            log_event(std::string("overlay relayout: ") + lua_tostring(L, -1));
+            fn_ref = LUA_REFNIL;
+            return;
+        }
+        fn_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    if (fn_ref == LUA_REFNIL)
+        return;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, fn_ref);
+    DFHack::Lua::SafeCall(core.getConsole(), L, 0, 0);
+}
+
+// Makes a player's screen set live (or not), re-laying-out DFHack's overlays when their size
+// differs from the host's. Returns whether a set was swapped.
+bool swap_screens(Conn &c) {
+    if (c.screens.empty())
+        return false;
+    int32_t before_x = gps->dimx, before_y = gps->dimy;
+    c.screens.exchange();
+    if (gps->dimx != before_x || gps->dimy != before_y)
+        relayout_overlays();
+    return true;
+}
+
+// (Re)builds a player's screen set when their reported window changes.
+void maintain_screens(Conn &c) {
+    std::optional<screenset::Layout> want;
+    {
+        std::lock_guard<std::mutex> lk(c.mu);
+        want = c.wanted_layout;
+    }
+    if (!want || c.ui.empty() || (!c.screens.empty() && c.screens.layout() == *want))
+        return;
+    std::string err;
+    if (c.screens.create(*want, c.zoom, err)) {
+        c.layout_error.clear();
+        log_event(who(c) + " has their own screen: " + want->str() + ", zoom " + std::to_string(c.zoom));
+    } else if (err != c.layout_error) {
+        c.layout_error = err;
+        log_event(who(c) + ": cannot give them their own screen size (" + err + "); they see the host's");
+    }
+}
+
+// Applies each player's queued input to their own UI state. Runs from plugin_onupdate, between
+// DF frames -- DF ignores input fed to the fortress screen while it is inside render_things().
+void apply_player_inputs() {
+    auto *dm = virtual_cast<df::viewscreen_dwarfmodest>(DFHack::Gui::getDFViewscreen(true));
+    if (!dm)
+        return; // host is on another DF screen (world map, saving...); keep the input queued
+    bool screens_waiting = false; // a player with their own screen set has input queued
+    for (auto &c : conns()) {
+        std::lock_guard<std::mutex> lk(c->mu);
+        if (!c->ui.empty() && !c->screens.empty() && !c->closed && !c->inputs.empty())
+            screens_waiting = true;
+    }
+    // fence DF's display while any player's screen set is swapped in (see g_display_mu)
+    std::unique_lock<std::timed_mutex> display_fence(g_display_mu, std::defer_lock);
+    bool gps_free = false;
+    if (screens_waiting && !gps->main_thread_requesting_reshape)
+        gps_free = display_fence.try_lock_for(std::chrono::milliseconds(25));
+    std::vector<std::pair<std::shared_ptr<Conn>, std::deque<proto::Input>>> work;
+    for (auto &c : conns()) {
+        if (c->ui.empty())
+            continue;
+        std::lock_guard<std::mutex> lk(c->mu);
+        if (c->closed || c->inputs.empty())
+            continue;
+        if (!c->screens.empty() && !gps_free)
+            continue; // keep it queued: DF is displaying (or reshaping) right now
+        work.emplace_back(c, std::move(c->inputs));
+        c->inputs.clear();
+    }
+    if (work.empty())
+        return;
+    HostInputState host_input;
+    host_input.save();
+    for (auto &[c, in] : work) {
+        uivalid::Refs host_refs;
+        uivalid::capture(host_refs);
+        uistate::exchange(c->ui);
+        bool own_screen = swap_screens(*c); // gps is this player's: their window, zoom, buffers
+        clear_focus_cache();
+        if (auto fixed = uivalid::repair(c->refs); !fixed.empty())
+            c->last_repair = fixed;
+        for (auto &i : in) {
+            feed_input(dm, *c, i);
+            block_host_only_menus(*c);
+        }
+        apply_mouse(c->mouse);
+        c->cursor = presence::current(c->id, c->name, c->id);
+        {
+            auto fs = DFHack::Gui::getFocusStrings(dm);
+            c->focus = fs.empty() ? std::string() : fs.front();
+        }
+        if (!own_screen)
+            gps->viewport_zoom_factor = host_input.zoom; // players cannot change the shared zoom
+        gps->main_thread_requesting_reshape = host_input.reshape;
+        uivalid::capture(c->refs);
+        if (own_screen) {
+            if (c->screens.hijacked()) {
+                c->screens.recover_from_hijack();
+                relayout_overlays();
+                log_event(who(*c) + ": host window resized during their input; rebuilding their screen");
+            } else {
+                swap_screens(*c);
+            }
+        }
+        uistate::exchange(c->ui);
+        clear_focus_cache();
+        uivalid::repair(host_refs);
+        if (!c->screens.empty() && c->zoom != c->screens.zoom())
+            c->screens.set_zoom(c->zoom);
+        c->dirty = true;
+        c->active_until = Clock::now() + std::chrono::seconds(1);
+    }
+    host_input.restore();
+}
+
+// Called from our viewscreen_dwarfmodest::render interpose, inside DF's render_things() while
+// the host's own UI state is live and DF's main thread is blocked: renders every remote player's
+// own view with their own UI state, and captures it.
+template <class RenderNext>
+void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, RenderNext &&render_next) {
+    auto now = Clock::now();
+    std::vector<std::shared_ptr<Conn>> todo;
+    for (auto &c : conns())
+        if (wants_pass(*c, now))
+            todo.push_back(c);
+    if (todo.empty())
+        return;
+
+    HostInputState host_input;
+    host_input.save();
+    // everyone's cursor, for drawing in each other's views (players' are updated in their pass)
+    auto all_cursors = [&] {
+        std::vector<presence::Cursor> v{g_host_cursor};
+        v.insert(v.end(), g_fake_cursors.begin(), g_fake_cursors.end());
+        for (auto &c : conns())
+            if (!c->ui.empty())
+                v.push_back(c->cursor);
+        return v;
+    };
+    for (auto &c : todo) {
+        bool want_frame;
+        {
+            std::lock_guard<std::mutex> lk(c->mu);
+            want_frame = c->can_send_frame && !c->frame;
+        }
+        uivalid::Refs host_refs;
+        uivalid::capture(host_refs); // host state is live and valid here
+        uistate::exchange(c->ui);    // this player's UI is live now; the host's is stashed in c->ui
+        bool own_screen = swap_screens(*c); // ... and their own screen (main thread blocked here)
+        clear_focus_cache();
+        // objects destroyed while this player's state was stashed: close those panels first
+        if (auto fixed = uivalid::repair(c->refs); !fixed.empty())
+            c->last_repair = fixed;
+        apply_mouse(c->mouse); // for hover highlighting in the render
+        c->cursor = presence::current(c->id, c->name, c->id);
+        {
+            auto fs = DFHack::Gui::getFocusStrings(dm);
+            c->focus = fs.empty() ? std::string() : fs.front();
+        }
+        if (want_frame) {
+            // DF repaints every interface element it shows each frame, but erases what it
+            // painted the frame before using memory kept in the (shared) fortress screen --
+            // the host's. Start each player's frame from a clean interface instead.
+            if (own_screen)
+                c->screens.clear_interface();
+            render_next(curtick);
+            dm->widgets.render(curtick);
+            presence::draw_others(all_cursors(), c->id);
+            presence::draw_minimap_boxes(all_cursors(), c->id, false);
+            auto f = std::make_shared<std::vector<uint8_t>>();
+            frame::capture(*f);
+            ++c->captured;
+            // the minimap texture now shows this player's camera box; send it if it changed
+            // (ahead of the frame: the writer sends queued messages before frames)
+            int64_t mm = df::global::game->minimap.texpos;
+            std::string mm_msg;
+            if (mm > 0) {
+                auto it = c->sent_tex.find(mm);
+                if (it != c->sent_tex.end() && it->second != fingerprint(mm))
+                    mm_msg = texture_message(*c, {mm});
+            }
+            {
+                std::lock_guard<std::mutex> lk(c->mu);
+                if (!mm_msg.empty())
+                    c->outbox.push_back(std::move(mm_msg));
+                c->frame = std::move(f);
+            }
+            c->cv.notify_one();
+            c->last_pass = now;
+            c->dirty = false;
+        }
+        if (!own_screen)
+            gps->viewport_zoom_factor = host_input.zoom; // players cannot change the shared zoom
+        gps->main_thread_requesting_reshape = host_input.reshape;
+        uivalid::capture(c->refs); // player state is live and valid here
+        if (own_screen) {
+            swap_screens(*c);
+            if (want_frame)
+                c->screens.frame_done();
+        }
+        uistate::exchange(c->ui);  // host live again
+        clear_focus_cache();
+        uivalid::repair(host_refs); // this player may have destroyed something the host had open
+        ++c->passes;
+    }
+    host_input.restore();
+}
+
+bool g_in_pass = false;
+
+struct dwarfmode_hook : df::viewscreen_dwarfmodest {
+    typedef df::viewscreen_dwarfmodest interpose_base;
+    DEFINE_VMETHOD_INTERPOSE(void, render, (uint32_t curtick)) {
+        bool passes = !g_in_pass && g_running;
+        if (passes) {
+            g_in_pass = true;
+            g_host_cursor = presence::current(0, "host", 0);
+            // INTERPOSE_NEXT continues down the chain (DFHack's overlay, then DF), so each
+            // player's frame includes DFHack's overlays like the host's does.
+            render_player_passes(this, curtick, [this](uint32_t t) { INTERPOSE_NEXT(render)(t); });
+            g_in_pass = false;
+        }
+        INTERPOSE_NEXT(render)(curtick);
+        if (passes) { // the host sees everyone else's cursor too
+            std::vector<presence::Cursor> v = g_fake_cursors;
+            for (auto &c : conns())
+                if (!c->ui.empty())
+                    v.push_back(c->cursor);
+            presence::draw_others(v, 0);
+            presence::draw_minimap_boxes(v, 0, true);
+        }
+    }
+};
+// above DFHack's overlay (100): higher priority runs first, i.e. further out in the chain
+IMPLEMENT_VMETHOD_INTERPOSE_PRIO(dwarfmode_hook, render, 200);
+
+} // namespace
+
+bool start(const std::string &bind_address, int port, const std::string &password, int max_players,
+           std::string &err) {
+    if (g_running) {
+        err = "already hosting on " + g_bind + ":" + std::to_string(g_port);
+        return false;
+    }
+    auto svr = std::make_unique<httplib::Server>();
+    svr->WebSocket(proto::kPath, handle);
+    svr->Get("/", [](const httplib::Request &, httplib::Response &res) {
+        res.set_content("dfplex host. Connect from Dwarf Fortress with: dfplex join HOST\n", "text/plain");
+    });
+    if (!svr->bind_to_port(bind_address, port)) {
+        err = "could not listen on " + bind_address + ":" + std::to_string(port) + " (port in use?)";
+        return false;
+    }
+    if (!INTERPOSE_HOOK(dwarfmode_hook, render).apply(true)) {
+        err = "could not hook the fortress screen's render";
+        return false;
+    }
+    // without it, players with their own window size simply get their input applied later
+    // (never: see main_thread_done_with_gps), so it is required too
+    if (!INTERPOSE_HOOK(renderer_display_hook, tidy_tile_cache).apply(true) ||
+        !INTERPOSE_HOOK(renderer_display_hook, render).apply(true)) {
+        INTERPOSE_HOOK(renderer_display_hook, tidy_tile_cache).apply(false);
+        INTERPOSE_HOOK(renderer_display_hook, render).apply(false);
+        INTERPOSE_HOOK(dwarfmode_hook, render).apply(false);
+        err = "could not hook DF's renderer";
+        return false;
+    }
+    g_server = std::move(svr);
+    g_bind = bind_address;
+    g_port = port;
+    g_password = password;
+    g_max_players = max_players > 0 ? max_players : 8;
+    g_running = true;
+    g_server_thread = std::thread([] { g_server->listen_after_bind(); });
+    return true;
+}
+
+// Command context (core held): may run DF's destructors.
+void stop() {
+    if (!g_running)
+        return;
+    g_running = false;
+    INTERPOSE_HOOK(dwarfmode_hook, render).apply(false);
+    INTERPOSE_HOOK(renderer_display_hook, tidy_tile_cache).apply(false);
+    INTERPOSE_HOOK(renderer_display_hook, render).apply(false);
+    // DF's main thread may be inside a renderer hook right now; let it leave our code (it
+    // may also still hold g_display_mu between them -- nobody waits for it after this)
+    for (int i = 0; i < 200 && g_in_renderer_hooks.load() > 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    for (auto &c : conns()) {
+        std::lock_guard<std::mutex> lk(c->mu);
+        c->closed = true;
+        c->cv.notify_all();
+    }
+    g_server->stop();
+    if (g_server_thread.joinable())
+        g_server_thread.join();
+    g_server.reset();
+    for (auto &c : conns())
+        drop_ui(*c);
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_conns.clear();
+}
+
+bool running() { return g_running; }
+
+
+void fake_cursor(const std::string &name, int x, int y, int z) {
+    presence::Cursor c;
+    c.id = 1000 + int(g_fake_cursors.size());
+    c.name = name;
+    c.color = int(g_fake_cursors.size()) + 3;
+    c.x = x; c.y = y; c.z = z;
+    c.valid = true;
+    g_fake_cursors.push_back(c);
+}
+
+void on_world_unloaded() {
+    for (auto &c : conns()) {
+        drop_ui(*c);
+        c->ui_error.clear();
+    }
+}
+
+void print_status(DFHack::color_ostream &out) {
+
+    if (!g_running) {
+        out.print("host: not running\n");
+        return;
+    }
+    auto cs = conns();
+    out.print("host: listening on {}:{} ({} player{}, max {}, {})\n", g_bind, g_port, cs.size(),
+              cs.size() == 1 ? "" : "s", g_max_players, g_password.empty() ? "NO password" : "password set");
+    for (auto &c : cs) {
+        out.print("  #{} {} from {}: {} frames, {} KB sent, {} textures sent ({} resent after changing); "
+                  "{} captured, {} identical, {} inputs received\n", c->id,
+                  c->name, c->addr, c->frames_sent.load(), c->bytes_sent.load() / 1024, c->sent_tex.size(),
+                  c->tex_changed.load(), c->captured.load(), c->identical.load(), c->inputs_rx.load());
+        out.print("      view: {}{}\n",
+                  c->ui.empty() ? "watching the host's screen"
+                                : "own UI state, " + std::to_string(c->passes.load()) + " render passes, focus " +
+                                      c->focus + ", camera " + std::to_string(c->ui.view.window_x) + "," +
+                                      std::to_string(c->ui.view.window_y) + "," + std::to_string(c->ui.view.window_z) +
+                                      (c->last_repair.empty() ? "" : ", last repair: " + c->last_repair),
+                  c->ui_error.empty() ? "" : " (" + c->ui_error + ")");
+        if (!c->screens.empty())
+            out.print("      screen: {}, zoom {}, force_full {}\n", c->screens.layout().str(), c->screens.zoom(),
+                      c->screens.force_full());
+    }
+}
+
+void update() {
+    if (!g_running)
+        return;
+
+    // lifecycle: drop closed connections (destroying their UI state here, on this thread),
+    // give new ones their own UI state once a fortress is up
+    {
+        std::vector<std::shared_ptr<Conn>> closed;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            for (auto &c : g_conns) {
+                std::lock_guard<std::mutex> lk2(c->mu);
+                if (c->closed && !c->ws)
+                    closed.push_back(c);
+            }
+        }
+        for (auto &c : closed) {
+            drop_ui(*c);
+            std::lock_guard<std::mutex> lk(g_mu);
+            g_conns.erase(std::remove(g_conns.begin(), g_conns.end(), c), g_conns.end());
+        }
+    }
+    auto cs = conns();
+    if (cs.empty())
+        return;
+    for (auto &c : cs)
+        maintain_screens(*c);
+    apply_player_inputs();
+    for (auto &c : cs) {
+        if (!c->ui.empty())
+            continue;
+        std::string err;
+        if (uistate::can_operate(err) && uistate::create(c->ui, err)) {
+            c->ui_error.clear();
+            log_event(who(*c) + " has their own UI state");
+        } else {
+            if (err != c->ui_error)
+                log_event(who(*c) + " is watching the host's view: " + err);
+            c->ui_error = err;
+        }
+    }
+
+    for (auto &c : cs) {
+        if (!c->consts_sent) {
+            auto v = gpsconst::read();
+            proto::Writer w(proto::S_GPSCONST);
+            w.put(uint32_t(v.size()));
+            for (auto x : v)
+                w.put(x);
+            push_msg(*c, std::move(w.data()));
+            c->consts_sent = true;
+        }
+        recheck_textures(*c);
+        serve_textures(*c);
+    }
+
+    // Players without their own UI state yet (no fortress loaded) watch the host's screen.
+    static Clock::time_point last_capture;
+    auto now = Clock::now();
+    if (now - last_capture < kFrameInterval)
+        return;
+    std::shared_ptr<std::vector<uint8_t>> f;
+    for (auto &c : cs) {
+        if (!c->ui.empty())
+            continue;
+        if (!f) {
+            f = std::make_shared<std::vector<uint8_t>>();
+            frame::capture(*f);
+            last_capture = now;
+        }
+        {
+            std::lock_guard<std::mutex> lk(c->mu);
+            c->frame = f;
+            c->inputs.clear(); // nothing to drive yet
+        }
+        c->cv.notify_one();
+    }
+}
+
+} // namespace dfplex::host

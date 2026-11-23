@@ -1,0 +1,13 @@
+#!/bin/sh
+# Quicksave the host fort and wait until an autosave slot's world.sav is actually rewritten.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+cd "$HERE/../../df-dev/save" || exit 1
+newest() { for d in "autosave 1" "autosave 2" "autosave 3"; do stat -c "%Y $d" "$d/world.sav" 2>/dev/null; done | sort -n | tail -1; }
+before=$(newest | cut -d' ' -f1)
+"$HERE/dfrun" quicksave >/dev/null
+for i in $(seq 1 120); do
+  sleep 1
+  now=$(newest | cut -d' ' -f1)
+  [ -n "$now" ] && [ "$now" -gt "${before:-0}" ] && { sleep 2; echo "saved: $(newest | cut -d' ' -f2-)"; exit 0; }
+done
+echo "quicksave did not complete" >&2; exit 1

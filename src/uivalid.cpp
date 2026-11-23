@@ -1,0 +1,151 @@
+#include "uivalid.h"
+
+#include "df/building.h"
+#include "df/building_civzonest.h"
+#include "df/building_display_furniturest.h"
+#include "df/building_stockpilest.h"
+#include "df/building_tradedepotst.h"
+#include "df/gamest.h"
+#include "df/global_objects.h"
+#include "df/item.h"
+#include "df/job.h"
+#include "df/job_list_link.h"
+#include "df/main_interface.h"
+#include "df/manager_order.h"
+#include "df/squad.h"
+#include "df/unit.h"
+#include "df/world.h"
+
+using df::global::game;
+using df::global::world;
+
+namespace dfplex::uivalid {
+
+namespace {
+
+enum class Kind : uint8_t { Building, Unit, Item, Squad, Job, ManagerOrder };
+
+struct Field {
+    const char *name;
+    Kind kind;
+    void **(*slot)(df::main_interface &);
+    void (*close)(df::main_interface &);
+};
+
+#define SLOT(expr) [](df::main_interface &m) -> void ** { return reinterpret_cast<void **>(&(m.expr)); }
+#define CLOSE(...) [](df::main_interface &m) { __VA_ARGS__; }
+
+void close_bottom_mode(df::main_interface &m) { m.bottom_mode_selected = df::main_bottom_mode_type::NONE; }
+
+const Field kFields[] = {
+    {"stockpile panel", Kind::Building, SLOT(stockpile.cur_bld),
+     CLOSE(m.stockpile.cur_bld = nullptr; close_bottom_mode(m))},
+    {"zone panel", Kind::Building, SLOT(civzone.cur_bld),
+     CLOSE(m.civzone.cur_bld = nullptr; m.civzone.list.clear(); m.civzone.zone_just_created.clear();
+           close_bottom_mode(m))},
+    {"stockpile settings", Kind::Building, SLOT(custom_stockpile.abd),
+     CLOSE(m.custom_stockpile.open = false; m.custom_stockpile.abd = nullptr; m.custom_stockpile.sp = nullptr;
+           m.custom_stockpile.sub_mode_ptr.clear())},
+    {"job details (building)", Kind::Building, SLOT(job_details.bld),
+     CLOSE(m.job_details.open = false; m.job_details.jb = nullptr; m.job_details.wq = nullptr;
+           m.job_details.bld = nullptr)},
+    {"job details (job)", Kind::Job, SLOT(job_details.jb),
+     CLOSE(m.job_details.open = false; m.job_details.jb = nullptr; m.job_details.wq = nullptr;
+           m.job_details.bld = nullptr)},
+    {"job details (work order)", Kind::ManagerOrder, SLOT(job_details.wq),
+     CLOSE(m.job_details.open = false; m.job_details.jb = nullptr; m.job_details.wq = nullptr;
+           m.job_details.bld = nullptr)},
+    {"trade depot", Kind::Building, SLOT(trade.bld),
+     CLOSE(m.trade.open = false; m.trade.bld = nullptr; m.trade.merchant_trader = nullptr;
+           m.trade.fortress_trader = nullptr)},
+    {"trade (merchant)", Kind::Unit, SLOT(trade.merchant_trader),
+     CLOSE(m.trade.open = false; m.trade.merchant_trader = nullptr)},
+    {"trade (broker)", Kind::Unit, SLOT(trade.fortress_trader),
+     CLOSE(m.trade.open = false; m.trade.fortress_trader = nullptr)},
+    {"assign trade goods", Kind::Building, SLOT(assign_trade.trade_depot_bld),
+     CLOSE(m.assign_trade.open = false; m.assign_trade.trade_depot_bld = nullptr)},
+    {"display furniture", Kind::Building, SLOT(assign_display_item.display_bld),
+     CLOSE(m.assign_display_item.open = false; m.assign_display_item.display_bld = nullptr)},
+    {"display furniture job", Kind::Building, SLOT(buildjob.display_furniture_bld),
+     CLOSE(m.buildjob.display_furniture_bld = nullptr)},
+    {"naming (item)", Kind::Item, SLOT(name_creator.name_item_ptr),
+     CLOSE(m.name_creator.open = false; m.name_creator.name_item_ptr = nullptr; m.name_creator.name = nullptr)},
+    {"alert (unit)", Kind::Unit, SLOT(announcement_alert.viewing_unit),
+     CLOSE(m.announcement_alert.viewing_unit = nullptr)},
+    {"justice (convict)", Kind::Unit, SLOT(info.justice.selected_convict),
+     CLOSE(m.info.justice.selected_convict = nullptr)},
+    {"squad naming", Kind::Squad, SLOT(view.name_squad),
+     CLOSE(m.view.name_squad = nullptr; m.view.naming_squad = false)},
+    {"squad position", Kind::Squad, SLOT(ap_squad),
+     CLOSE(m.ap_squad = nullptr; m.assigning_position = false)},
+    {"work order conditions", Kind::ManagerOrder, SLOT(info.work_orders.conditions.wq),
+     CLOSE(m.info.work_orders.conditions.open = false; m.info.work_orders.conditions.wq = nullptr)},
+    {"work order (editing)", Kind::ManagerOrder, SLOT(info.work_orders.entering_wq),
+     CLOSE(m.info.work_orders.entering_wq = nullptr)},
+    {"work order (b)", Kind::ManagerOrder, SLOT(info.work_orders.b_entering_wq),
+     CLOSE(m.info.work_orders.b_entering_wq = nullptr)},
+};
+#undef SLOT
+#undef CLOSE
+
+int32_t id_of(Kind k, const void *p) {
+    switch (k) {
+    case Kind::Building: return static_cast<const df::building *>(p)->id;
+    case Kind::Unit: return static_cast<const df::unit *>(p)->id;
+    case Kind::Item: return static_cast<const df::item *>(p)->id;
+    case Kind::Squad: return static_cast<const df::squad *>(p)->id;
+    case Kind::Job: return static_cast<const df::job *>(p)->id;
+    case Kind::ManagerOrder: return static_cast<const df::manager_order *>(p)->id;
+    }
+    return -1;
+}
+
+const void *lookup(Kind k, int32_t id) {
+    switch (k) {
+    case Kind::Building: return df::building::find(id);
+    case Kind::Unit: return df::unit::find(id);
+    case Kind::Item: return df::item::find(id);
+    case Kind::Squad: return df::squad::find(id);
+    case Kind::Job:
+        for (auto *l = world->jobs.list.next; l; l = l->next)
+            if (l->item && l->item->id == id)
+                return l->item;
+        return nullptr;
+    case Kind::ManagerOrder:
+        for (auto *o : world->manager_orders.all)
+            if (o && o->id == id)
+                return o;
+        return nullptr;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+void capture(Refs &out) {
+    out.clear();
+    auto &m = game->main_interface;
+    for (uint8_t i = 0; i < std::size(kFields); ++i) {
+        void *p = *kFields[i].slot(m);
+        if (p)
+            out.push_back({i, id_of(kFields[i].kind, p), p});
+    }
+}
+
+std::string repair(const Refs &refs) {
+    auto &m = game->main_interface;
+    std::string closed;
+    for (auto &r : refs) {
+        auto &f = kFields[r.field];
+        void *now = *f.slot(m);
+        if (now != r.ptr)
+            continue; // already changed (or closed by an earlier repair)
+        if (lookup(f.kind, r.id) == r.ptr)
+            continue; // still alive
+        f.close(m);
+        closed += (closed.empty() ? "" : ", ") + std::string(f.name);
+    }
+    return closed;
+}
+
+} // namespace dfplex::uivalid

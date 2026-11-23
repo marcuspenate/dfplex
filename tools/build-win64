@@ -1,0 +1,28 @@
+#!/bin/bash
+# Cross-builds DFHack + dfplex for 64-bit Windows using DFHack's MSVC build container
+# (ghcr.io/dfhack/build-env:master), like dfhack/build/build-win64-from-linux.sh, but:
+#   - also mounts this dfplex tree at its own absolute path, so the
+#     dfhack/plugins/external/dfplex symlink resolves inside the container;
+#   - skips the docs.
+# Output: dfhack/build/win64-cross/output (copy over a Windows DF install).
+#
+# Usage: tools/build-win64 [extra cmake args]
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+dfplex=$(realpath "$here/..")
+dfhack=$(realpath "$dfplex/../dfhack")
+cross="$dfhack/build/win64-cross"
+jobs=$(nproc)
+
+mkdir -p "$cross/output" "$cross/pdb" "$cross/ccache"
+
+exec docker run --rm -i \
+    -v "$dfhack":/src \
+    -v "$cross":/src/build \
+    -v "$dfplex":"$dfplex" \
+    -e BUILDER_UID="$(id -u)" \
+    -e CCACHE_DIR=/src/build/ccache \
+    --name dfhack-win-dfplex \
+    ghcr.io/dfhack/build-env:master \
+    bash -c "cd /src/build && dfhack-configure windows 64 Release -DCMAKE_INSTALL_PREFIX=/src/build/output -DBUILD_DOCS=0 $* && dfhack-make -j$jobs install"

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Run a DFHack command in the running dev game and strip terminal escapes.
+cd "$(dirname "$0")/../../df-dev" && ./dfhack-run "$@" 2>&1 | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r//g'

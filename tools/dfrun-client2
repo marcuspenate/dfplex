@@ -1,0 +1,3 @@
+#!/bin/sh
+# Run a DFHack command in the running *client* dev game (df-client2, RPC port 5002).
+cd "$(dirname "$0")/../../df-client2" && DFHACK_PORT=5002 ./dfhack-run "$@" 2>&1 | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/\r//g'

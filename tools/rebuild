@@ -1,0 +1,46 @@
+#!/bin/sh
+# Rebuild the dfplex plugin and hot-swap it into the running dev games (host df-dev, and
+# client df-client if present), restoring a running host/client session afterwards.
+# Never overwrite a .so that DF has mapped -- unload first.
+set -e
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+T="$ROOT/dfplex/tools/dfrun"; TC="$ROOT/dfplex/tools/dfrun-client"
+if ninja -C "$ROOT/dfhack/build" dfplex 2>&1 | grep -E "error|warning:|FAILED"; then exit 1; fi
+
+# 1. which games are running, and what sessions do they have
+host=0; client=0; hosting=0; joined=0
+DFHACK_PORT=5000 "$ROOT/df-dev/dfhack-run" lua 'print(1)' >/dev/null 2>&1 && host=1
+DFHACK_PORT=5001 "$ROOT/df-client/dfhack-run" lua 'print(1)' >/dev/null 2>&1 && client=1
+[ $host = 1 ] && "$T" dfplex status | grep -q "host: listening" && hosting=1
+[ $client = 1 ] && "$TC" dfplex status | grep -q "client: connected" && joined=1
+
+# 2. unload (a plugin cannot be unloaded while one of its screens is showing)
+CLOSE='local s=dfhack.gui.getCurViewscreen(true); if dfhack.gui.matchFocusString("dfhack/dfplex/viewer", s) then dfhack.screen.dismiss(s) end'
+unload() { # $1 = dfrun tool; retries until DFHack reports the plugin unloaded
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    "$1" lua "$CLOSE" >/dev/null
+    sleep 0.2
+    "$1" unload dfplex >/dev/null 2>&1 || true
+    "$1" plug dfplex | grep -q "unloaded" && return 0
+  done
+  echo "could not unload dfplex via $1" >&2; exit 1
+}
+[ $host = 1 ] && unload "$T"
+[ $client = 1 ] && unload "$TC"
+
+# 3. install by copy + rename into both games, never by writing a mapped file in place
+SO="$ROOT/dfhack/build/plugins/external/dfplex/dfplex.plug.so"
+for d in "$ROOT/df-dev" "$ROOT/df-client"; do
+  [ -d "$d/hack/plugins" ] || continue
+  cp "$SO" "$d/hack/plugins/dfplex.plug.so.new"
+  mv -f "$d/hack/plugins/dfplex.plug.so.new" "$d/hack/plugins/dfplex.plug.so"
+done
+
+# 4. reload and restore sessions
+[ $host = 1 ] && "$T" load dfplex
+[ $client = 1 ] && "$TC" load dfplex
+[ $hosting = 1 ] && "$T" dfplex host | head -1
+# rejoin with the host's password (dfhack-config/dfplex.json), if it has one
+pw=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("password",""))' "$ROOT/df-dev/dfhack-config/dfplex.json" 2>/dev/null)
+[ $joined = 1 ] && sleep 0.5 && "$TC" dfplex join localhost tester $pw | head -1
+echo "dfplex rebuilt (reloaded: host=$host client=$client; restored: hosting=$hosting joined=$joined)"
