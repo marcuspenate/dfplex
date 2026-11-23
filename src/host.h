@@ -32,6 +32,10 @@ bool kick(const std::string &target, const std::string &reason, std::string &don
 bool ban(const std::string &target, std::string &done, std::string &err);
 bool unban(const std::string &target, std::string &done, std::string &err);
 std::vector<std::string> bans();
+// Changes who may pause (anyone/host/consensus) until hosting stops; the config file sets
+// the starting policy.
+bool set_pause_policy(const std::string &policy, std::string &err);
+std::string pause_policy();
 
 // Dev: draw a fake participant's cursor at a map tile in every view.
 void fake_cursor(const std::string &name, int x, int y, int z);

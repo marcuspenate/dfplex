@@ -19,7 +19,9 @@ set(DFPLEX_SOURCES
     src/window.cpp
     src/config.cpp
     src/presence.cpp
+    src/hud.cpp
     src/log.cpp
+    src/pausepolicy.cpp
     src/screenset.cpp
 )
 

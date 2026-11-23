@@ -263,3 +263,15 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      `dfplex ban PLAYER|IP|name:NAME` (a connected player is banned by IP), `unban`, `bans`;
      bans live in the config file. The client shows S_REJECT reasons in a banner over the
      frame (S_NOTICE kind 2 lets the host show one too).
+   - HUD (`src/hud.cpp`): drawn by the host into every player's frame and its own window, at
+     the bottom right above DF's toolbar -- a status line (everyone playing, in their colors;
+     why the game is paused) and recent lines (joins/leaves, notices for one participant;
+     chat), fading after 20 s. Host-drawn, so any client shows it; a new line re-renders idle
+     players at once (HUD revision vs. the one in their last frame).
+   - Pause policy (`"pause"` in the config, `dfplex pause POLICY` at runtime): anyone (DF's
+     behaviour), host (players' pause key/button undone, with a notice), consensus (anyone
+     pauses; resuming waits until everyone who paused has resumed; pauses by DF itself anyone
+     may resume). The pause flag is compared around each fed player input and around the
+     host's own feed (vmethod hook on viewscreen_dwarfmodest::feed); a change dfplex did not
+     see (DF pausing itself, a click handled outside feed) is checked each update -- under
+     consensus a resume behind a holder's back is undone. Verified with host + 2 players.

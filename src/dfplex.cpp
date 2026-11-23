@@ -45,6 +45,7 @@ REQUIRE_GLOBAL(window_y);
 REQUIRE_GLOBAL(window_z);
 REQUIRE_GLOBAL(cursor);
 REQUIRE_GLOBAL(selection_rect);
+REQUIRE_GLOBAL(pause_state);
 
 namespace DFHack {
 DBG_DECLARE(dfplex, core, DebugCategory::LINFO);
@@ -235,6 +236,15 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
         out.print("dfplex: {}\n", done);
         return CR_OK;
     }
+    if (params[0] == "pause") {
+        std::string err;
+        if (params.size() >= 2 && !dfplex::host::set_pause_policy(params[1], err)) {
+            out.printerr("dfplex: {}\n", err);
+            return CR_FAILURE;
+        }
+        out.print("dfplex: pause policy {}\n", dfplex::host::pause_policy());
+        return CR_OK;
+    }
     if (params[0] == "bans") {
         auto list = dfplex::host::bans();
         if (list.empty())
@@ -327,6 +337,8 @@ DFhackCExport command_result plugin_init(color_ostream &out, std::vector<PluginC
         "dfplex kick PLAYER [REASON]   disconnect a player (PLAYER: name or #id, see status)\n"
         "dfplex ban PLAYER|IP|name:NAME | dfplex unban ENTRY | dfplex bans\n"
         "    Refuse a player from now on (a connected player is banned by IP address).\n"
+        "dfplex pause [anyone|host|consensus]\n"
+        "    Who may pause and resume (consensus: resumes once everyone who paused resumes).\n"
         "dfplex join HOST[:PORT] [NAME [PASSWORD]] | dfplex leave\n"
         "    Join a dfplex host; your DF shows and controls the host's fortress.\n"
         "dfplex hotseat [list|new NAME|switch NAME|next|delete NAME]\n"

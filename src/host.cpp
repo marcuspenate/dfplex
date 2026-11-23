@@ -8,6 +8,8 @@
 #include "config.h"
 #include "frame.h"
 #include "gpsconst.h"
+#include "hud.h"
+#include "pausepolicy.h"
 #include "presence.h"
 #include "screenset.h"
 #include "window.h"
@@ -111,6 +113,7 @@ struct Conn {
     bool dirty = false;              // input applied since this player's last render pass
     Clock::time_point active_until{}; // full frame rate until then (DF shows some results of
                                       // input a frame or two later, e.g. a panel's contents)
+    uint64_t board_seen = 0; // HUD revision in this player's last frame
     std::string focus; // DF focus string of this player's view, as of their last pass
     presence::Cursor cursor; // last known map cursor (drawn in everyone else's view)
     uivalid::Refs refs;     // game objects this player's stashed state refers to (by id)
@@ -147,6 +150,12 @@ std::vector<Parked> g_parked; // UI states are only moved/destroyed on the simul
 int g_next_id = 1;
 std::vector<std::string> g_bans; // IPs and "name:KEY"
 std::chrono::minutes g_rejoin{10};
+
+// simulation thread only
+pausepolicy::Arbiter g_pause;
+bool g_pause_seen = false;      // pause flag after the last change dfplex accounted for
+bool g_feeding_player = false;  // a player's input is being fed (the host's feed hook ignores it)
+hud::Board g_board;
 
 std::unique_ptr<httplib::Server> g_server;
 std::thread g_server_thread;
@@ -523,8 +532,18 @@ void feed_input(df::viewscreen *screen, Conn &c, const proto::Input &in) {
         if (!blocked_for_players(df::interface_key(k)))
             era.insert(df::interface_key(k));
     if (!era.empty() || in.lbut || in.rbut || in.mbut || !in.text.empty()) {
+        bool was = *df::global::pause_state;
+        g_feeding_player = true;
         screen->widgets.feed(&era);
         screen->feed(&era);
+        g_feeding_player = false;
+        if (*df::global::pause_state != was) { // their pause key or the pause button
+            std::string notice;
+            *df::global::pause_state = g_pause.on_toggle(c.id, c.name, was, notice);
+            if (!notice.empty())
+                g_board.notify(c.id, notice);
+        }
+        g_pause_seen = *df::global::pause_state;
     }
     enabler->mouse_lbut = enabler->mouse_rbut = enabler->mouse_mbut = 0;
     enabler->last_text_input[0] = 0;
@@ -664,6 +683,9 @@ void clear_focus_cache() {
 }
 
 presence::Cursor g_host_cursor; // the host's cursor this frame (simulation thread)
+
+// Everyone in the game, for the HUD: the host, then players with their own view.
+std::vector<hud::Participant> participants();
 std::vector<presence::Cursor> g_fake_cursors; // dev: injected participants (`dfplex fake-cursor`)
 
 
@@ -697,8 +719,8 @@ bool wants_pass(Conn &c, Clock::time_point now) {
     std::lock_guard<std::mutex> lk(c.mu);
     if (c.closed || c.ui.empty())
         return false;
-    if (c.dirty && c.can_send_frame && !c.frame)
-        return true; // show the result of input right away
+    if ((c.dirty || c.board_seen != g_board.revision()) && c.can_send_frame && !c.frame)
+        return true; // show the result of input (or a new HUD line) right away
     // Paused game, no input and nothing changed lately: this player's view is static, so an
     // extra full render ~30 times a second is wasted work. Re-check twice a second instead.
     auto interval = kFrameInterval;
@@ -965,6 +987,8 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
             dm->widgets.render(curtick);
             presence::draw_others(all_cursors(), c->id);
             presence::draw_minimap_boxes(all_cursors(), c->id, false);
+            g_board.draw(participants(), g_pause.describe(*df::global::pause_state), c->id, false, now);
+            c->board_seen = g_board.revision();
             auto f = std::make_shared<std::vector<uint8_t>>();
             frame::capture(*f);
             ++c->captured;
@@ -1026,11 +1050,38 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
                     v.push_back(c->cursor);
             presence::draw_others(v, 0);
             presence::draw_minimap_boxes(v, 0, true);
+            if (!v.empty() || !conns().empty())
+                g_board.draw(participants(), g_pause.describe(*df::global::pause_state), 0, false, Clock::now());
         }
+    }
+    // The host's own input: DF toggles the pause flag inside feed (key or pause button).
+    DEFINE_VMETHOD_INTERPOSE(void, feed, (std::set<df::interface_key> * input)) {
+        if (g_feeding_player || !g_running) {
+            INTERPOSE_NEXT(feed)(input);
+            return;
+        }
+        bool was = *df::global::pause_state;
+        INTERPOSE_NEXT(feed)(input);
+        if (*df::global::pause_state != was) {
+            std::string notice;
+            *df::global::pause_state = g_pause.on_toggle(0, "host", was, notice);
+            if (!notice.empty())
+                g_board.notify(0, notice);
+        }
+        g_pause_seen = *df::global::pause_state;
     }
 };
 // above DFHack's overlay (100): higher priority runs first, i.e. further out in the chain
 IMPLEMENT_VMETHOD_INTERPOSE_PRIO(dwarfmode_hook, render, 200);
+IMPLEMENT_VMETHOD_INTERPOSE_PRIO(dwarfmode_hook, feed, 200);
+
+std::vector<hud::Participant> participants() {
+    std::vector<hud::Participant> v{{0, "host", 0}};
+    for (auto &c : conns())
+        if (!c->ui.empty())
+            v.push_back({c->id, c->name, c->id});
+    return v;
+}
 
 } // namespace
 
@@ -1050,8 +1101,15 @@ bool start(const config::Config &cfg, std::string &err) {
         err = "could not listen on " + bind_address + ":" + std::to_string(port) + " (port in use?)";
         return false;
     }
-    if (!INTERPOSE_HOOK(dwarfmode_hook, render).apply(true)) {
-        err = "could not hook the fortress screen's render";
+    pausepolicy::Policy policy;
+    if (!pausepolicy::parse(cfg.pause, policy)) {
+        err = "\"pause\" in " + std::string(config::path()) + " must be \"anyone\", \"host\" or \"consensus\"";
+        return false;
+    }
+    if (!INTERPOSE_HOOK(dwarfmode_hook, render).apply(true) || !INTERPOSE_HOOK(dwarfmode_hook, feed).apply(true)) {
+        INTERPOSE_HOOK(dwarfmode_hook, render).apply(false);
+        INTERPOSE_HOOK(dwarfmode_hook, feed).apply(false);
+        err = "could not hook the fortress screen";
         return false;
     }
     // without it, players with their own window size simply get their input applied later
@@ -1061,6 +1119,7 @@ bool start(const config::Config &cfg, std::string &err) {
         INTERPOSE_HOOK(renderer_display_hook, tidy_tile_cache).apply(false);
         INTERPOSE_HOOK(renderer_display_hook, render).apply(false);
         INTERPOSE_HOOK(dwarfmode_hook, render).apply(false);
+        INTERPOSE_HOOK(dwarfmode_hook, feed).apply(false);
         err = "could not hook DF's renderer";
         return false;
     }
@@ -1070,6 +1129,8 @@ bool start(const config::Config &cfg, std::string &err) {
     g_password = cfg.password;
     g_max_players = cfg.max_players > 0 ? cfg.max_players : 8;
     g_rejoin = std::chrono::minutes(std::max(0, cfg.rejoin_minutes));
+    g_pause.set_policy(policy);
+    g_pause_seen = df::global::pause_state && *df::global::pause_state;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_bans = cfg.bans;
@@ -1085,6 +1146,7 @@ void stop() {
         return;
     g_running = false;
     INTERPOSE_HOOK(dwarfmode_hook, render).apply(false);
+    INTERPOSE_HOOK(dwarfmode_hook, feed).apply(false);
     INTERPOSE_HOOK(renderer_display_hook, tidy_tile_cache).apply(false);
     INTERPOSE_HOOK(renderer_display_hook, render).apply(false);
     // DF's main thread may be inside a renderer hook right now; let it leave our code (it
@@ -1230,6 +1292,23 @@ std::vector<std::string> bans() {
     return g_bans;
 }
 
+bool set_pause_policy(const std::string &policy, std::string &err) {
+    pausepolicy::Policy p;
+    if (!pausepolicy::parse(policy, p)) {
+        err = "pause policy must be anyone, host or consensus";
+        return false;
+    }
+    g_pause.set_policy(p);
+    g_board.announce(std::string("Pause policy: ") + pausepolicy::name(p) +
+                     (p == pausepolicy::Policy::Host        ? " (only the host pauses and resumes)"
+                      : p == pausepolicy::Policy::Consensus ? " (resumes once everyone who paused resumes)"
+                                                            : " (anyone pauses and resumes)"));
+    log_event(std::string("pause policy: ") + pausepolicy::name(p));
+    return true;
+}
+
+std::string pause_policy() { return pausepolicy::name(g_pause.policy()); }
+
 void print_status(DFHack::color_ostream &out) {
 
     if (!g_running) {
@@ -1309,8 +1388,17 @@ void update() {
             }
             for (auto &r : replaced)
                 drop_ui(r.ui);
-            std::lock_guard<std::mutex> lk(g_mu);
-            g_conns.erase(std::remove(g_conns.begin(), g_conns.end(), c), g_conns.end());
+            bool replaced_by_same_player = false; // their new connection took over
+            {
+                std::lock_guard<std::mutex> lk(g_mu);
+                g_conns.erase(std::remove(g_conns.begin(), g_conns.end(), c), g_conns.end());
+                for (auto &o : g_conns)
+                    replaced_by_same_player |= o->id == c->id;
+            }
+            if (!replaced_by_same_player) {
+                g_pause.forget(c->id);
+                g_board.announce(c->name + " left");
+            }
         }
         // places kept too long
         std::vector<Parked> expired;
@@ -1329,6 +1417,15 @@ void update() {
                       " min; their open menus and camera are forgotten");
             drop_ui(p.ui);
         }
+    }
+    // the pause flag changed outside any input dfplex fed or saw (DF paused itself, a click the
+    // host's feed hook does not see, another tool): consensus may have to keep it paused
+    if (df::global::pause_state && *df::global::pause_state != g_pause_seen) {
+        std::string notice;
+        *df::global::pause_state = g_pause.on_external(*df::global::pause_state, notice);
+        if (!notice.empty())
+            g_board.notify(0, notice);
+        g_pause_seen = *df::global::pause_state;
     }
     auto cs = conns();
     if (cs.empty())
@@ -1355,12 +1452,15 @@ void update() {
             c->ui_error.clear();
             auto secs = std::chrono::duration_cast<std::chrono::seconds>(now - back->since).count();
             log_event(who(*c) + " is back where they left off " + std::to_string(secs) + " s ago");
+            if (!c->predecessor.lock())
+                g_board.announce(c->name + " is back");
             continue;
         }
         std::string err;
         if (uistate::can_operate(err) && uistate::create(c->ui, err)) {
             c->ui_error.clear();
             log_event(who(*c) + " has their own UI state");
+            g_board.announce(c->name + " joined");
         } else {
             if (err != c->ui_error)
                 log_event(who(*c) + " is watching the host's view: " + err);

@@ -58,6 +58,8 @@ int32_t map_tile_px() { return gps->viewport_zoom_factor * 32 / 128; }
 
 } // namespace
 
+int label_color(int color) { return kLabelColor[size_t(color) % kLabelColor.size()]; }
+
 Cursor current(int id, const std::string &name, int color) {
     Cursor c;
     c.id = id;

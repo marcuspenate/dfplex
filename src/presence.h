@@ -20,6 +20,9 @@ struct Cursor {
     bool cam_valid = false;
 };
 
+// DFHack console color for text in participant color `color` (names, chat).
+int label_color(int color);
+
 // Map tile under the live mouse, using the live camera and zoom.
 Cursor current(int id, const std::string &name, int color);
 

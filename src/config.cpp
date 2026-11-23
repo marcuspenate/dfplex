@@ -48,6 +48,7 @@ Config load(std::string &note) {
         v["password"] = c.password;
         v["max_players"] = c.max_players;
         v["rejoin_minutes"] = c.rejoin_minutes;
+        v["pause"] = c.pause;
         v["bans"] = Json::Value(Json::arrayValue);
         std::string err;
         write_json(v, err);
@@ -64,6 +65,7 @@ Config load(std::string &note) {
     c.password = v.get("password", c.password).asString();
     c.max_players = v.get("max_players", c.max_players).asInt();
     c.rejoin_minutes = v.get("rejoin_minutes", c.rejoin_minutes).asInt();
+    c.pause = v.get("pause", c.pause).asString();
     if (v.isMember("bans") && v["bans"].isArray())
         for (auto &b : v["bans"])
             if (b.isString() && !b.asString().empty())
