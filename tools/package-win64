@@ -1,0 +1,28 @@
+#!/bin/sh
+# Packages the Windows build (tools/build-win64) for players:
+#   dist/dfplex-win64-53.17-r1.zip   hack/plugins/dfplex.plug.dll, hack/scripts/gui/dfplex.lua,
+#                                    README-dfplex.txt, licenses
+#   dist/symbols/YYYYMMDD-HHMM/      the DLL with its PDB and linker map (tools/winsym)
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="$ROOT/../dfhack/build/win64-cross"
+DLL="$OUT/output/hack/plugins/dfplex.plug.dll"
+[ -f "$DLL" ] || { echo "no $DLL -- run tools/build-win64 first" >&2; exit 1; }
+stamp=$(date -r "$DLL" +%Y%m%d-%H%M)
+sym="$ROOT/dist/symbols/$stamp"
+mkdir -p "$sym"
+command cp -f "$DLL" "$sym/"
+command cp -f "$OUT/plugins/external/dfplex/dfplex.pdb" "$OUT/plugins/external/dfplex/dfplex.plug.map" "$sym/"
+stage=$(mktemp -d)
+mkdir -p "$stage/hack/plugins" "$stage/hack/scripts/gui"
+command cp -f "$DLL" "$stage/hack/plugins/"
+command cp -f "$ROOT/scripts/gui/dfplex.lua" "$stage/hack/scripts/gui/"
+command cp -f "$ROOT/packaging/windows/README-dfplex.txt" "$stage/"
+command cp -f "$ROOT/LICENSE" "$stage/LICENSE-dfplex.txt"
+command cp -f "$ROOT/LICENSE-original-dfplex.rst" "$stage/"
+zip="$ROOT/dist/dfplex-win64-53.17-r1.zip"
+rm -f "$zip"
+(cd "$stage" && zip -qr "$zip" .)
+rm -rf "$stage"
+echo "$zip"; unzip -l "$zip" | tail -n +4 | head -n -2
+echo "symbols: $sym ($(ls "$sym" | tr '\n' ' '))"
