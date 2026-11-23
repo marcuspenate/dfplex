@@ -1577,6 +1577,7 @@ void print_status(DFHack::color_ostream &out) {
                                 : "own UI state, " + std::to_string(c->passes.load()) + " render passes, focus " +
                                       c->focus + ", camera " + std::to_string(c->ui.view.window_x) + "," +
                                       std::to_string(c->ui.view.window_y) + "," + std::to_string(c->ui.view.window_z) +
+                                      (uistate::placing(c->ui).empty() ? "" : ", placing " + uistate::placing(c->ui)) +
                                       (c->last_repair.empty() ? "" : ", last repair: " + c->last_repair),
                   c->ui_error.empty() ? "" : " (" + c->ui_error + ")");
         if (!c->screens.empty())

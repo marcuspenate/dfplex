@@ -1,6 +1,9 @@
 #include "uivalid.h"
 
+#include "df/build_req_choice_specst.h"
+#include "df/build_req_choicest.h"
 #include "df/building.h"
+#include "df/buildreq.h"
 #include "df/building_civzonest.h"
 #include "df/building_display_furniturest.h"
 #include "df/building_stockpilest.h"
@@ -13,6 +16,7 @@
 #include "df/main_interface.h"
 #include "df/manager_order.h"
 #include "df/squad.h"
+#include "df/ui_build_item_req.h"
 #include "df/unit.h"
 #include "df/world.h"
 
@@ -120,6 +124,26 @@ const void *lookup(Kind k, int32_t id) {
     return nullptr;
 }
 
+// Items the building-placement state (df::global::buildreq, per player) points at: the
+// material candidates of each requirement and the specific items offered as choices.
+constexpr uint8_t kBuildreqItem = 250;
+
+// Ends a player's building placement: what DF does when they leave it, minus the UI.
+void cancel_placement(df::main_interface &m) {
+    auto *b = df::global::buildreq;
+    m.bottom_mode_selected = df::main_bottom_mode_type::NONE;
+    if (!b)
+        return;
+    for (auto *c : b->choices)
+        delete c;
+    for (auto *r : b->requirements)
+        delete r;
+    b->choices.clear();
+    b->requirements.clear();
+    b->building_type = df::building_type::NONE;
+    b->stage = df::build_req_mode(0);
+}
+
 } // namespace
 
 void capture(Refs &out) {
@@ -130,12 +154,28 @@ void capture(Refs &out) {
         if (p)
             out.push_back({i, id_of(kFields[i].kind, p), p});
     }
+    if (auto *b = df::global::buildreq) {
+        for (auto *r : b->requirements)
+            if (r)
+                for (auto *it : r->candidates)
+                    if (it)
+                        out.push_back({kBuildreqItem, it->id, it});
+        for (auto *c : b->choices)
+            if (auto *spec = virtual_cast<df::build_req_choice_specst>(c); spec && spec->candidate)
+                out.push_back({kBuildreqItem, spec->candidate->id, spec->candidate});
+    }
 }
 
 std::string repair(const Refs &refs) {
     auto &m = game->main_interface;
     std::string closed;
+    bool placement_ok = true;
     for (auto &r : refs) {
+        if (r.field == kBuildreqItem) {
+            if (placement_ok && lookup(Kind::Item, r.id) != r.ptr)
+                placement_ok = false;
+            continue;
+        }
         auto &f = kFields[r.field];
         void *now = *f.slot(m);
         if (now != r.ptr)
@@ -144,6 +184,10 @@ std::string repair(const Refs &refs) {
             continue; // still alive
         f.close(m);
         closed += (closed.empty() ? "" : ", ") + std::string(f.name);
+    }
+    if (!placement_ok) { // an item they could build with is gone: start their placement over
+        cancel_placement(m);
+        closed += (closed.empty() ? "" : ", ") + std::string("building placement");
     }
     return closed;
 }

@@ -9,7 +9,10 @@
 #include "modules/Gui.h"
 #include "modules/World.h"
 
+#include "df/build_req_choicest.h"
+#include "df/buildreq.h"
 #include "df/curses_text_boxst.h"
+#include "df/ui_build_item_req.h"
 #include "df/gamest.h"
 #include "df/d_init.h"
 #include "df/d_init_displayst.h"
@@ -39,9 +42,37 @@ namespace {
 constexpr size_t kMiSize = sizeof(df::main_interface);
 constexpr std::align_val_t kMiAlign{alignof(std::max_align_t)};
 
-void *alloc_raw() { return ::operator new(kMiSize, kMiAlign); }
+void *alloc_raw(size_t n = kMiSize) { return ::operator new(n, kMiAlign); }
 
 df::main_interface *live() { return &game->main_interface; }
+
+constexpr size_t kBrSize = sizeof(df::buildreq);
+
+// DFHack's buildreq constructor (member initializers, DF's vtable) is protected; a derived
+// class with nothing of its own reaches it for placement construction.
+struct BuildreqMaker : df::buildreq {
+    BuildreqMaker() : df::buildreq(&df::buildreq::_identity) {}
+};
+static_assert(sizeof(BuildreqMaker) == sizeof(df::buildreq));
+df::buildreq *live_br() { return df::global::buildreq; }
+
+// Frees what a buildreq owns the way DF does when placement ends (its choices have virtual
+// destructors; requirements and messages are plain), then runs the member destructors.
+void destroy_buildreq(df::buildreq *b) {
+    for (auto *c : b->choices)
+        delete c;
+    for (auto *r : b->requirements)
+        delete r;
+    for (auto *s : b->errors)
+        delete s;
+    for (auto *s : b->warnings)
+        delete s;
+    b->choices.clear();
+    b->requirements.clear();
+    b->errors.clear();
+    b->warnings.clear();
+    b->~buildreq();
+}
 
 // Defaults DF applies after constructing main_interface at startup. Measured with
 // `dfplex probe-fresh <file>`: a zero-filled + constructed main_interface differs from the
@@ -139,6 +170,17 @@ void print_stashed(DFHack::color_ostream &out, const State &s) {
 
 void print_live(DFHack::color_ostream &out) { print_stats(out, "live", *live()); }
 
+std::string placing(const State &s) {
+    if (!s.br)
+        return {};
+    // plain fields of the stashed bytes (valid away from the live address)
+    auto *b = static_cast<const df::buildreq *>(s.br.get());
+    if (b->building_type == df::building_type::NONE)
+        return {};
+    auto n = ENUM_KEY_STR(building_type, b->building_type);
+    return n.empty() ? std::to_string(int(b->building_type)) : n;
+}
+
 bool can_operate(std::string &err) {
     if (!native::resolve(err))
         return false;
@@ -180,6 +222,27 @@ bool create(State &out, std::string &err) {
     std::memcpy(static_cast<void *>(live()), resident.get(), kMiSize);
 
     out.mi = std::move(fresh);
+
+    // the same for the building-placement state, with DFHack's constructor for it (which also
+    // installs DF's vtable) -- it holds strings, so it too is only ever live at its own address
+    if (live_br()) {
+        std::unique_ptr<void, State::Free> br_resident(alloc_raw(kBrSize)), br_fresh(alloc_raw(kBrSize));
+        std::memcpy(br_resident.get(), static_cast<void *>(live_br()), kBrSize);
+        std::memset(static_cast<void *>(live_br()), 0, kBrSize);
+        bool ok = true;
+        try {
+            new (static_cast<void *>(live_br())) BuildreqMaker();
+            // the derived class's vtable pointer replaced DF's: put DF's back
+            std::memcpy(static_cast<void *>(live_br()), br_resident.get(), sizeof(void *));
+            live_br()->building_type = df::building_type::NONE; // "in the Build menu"
+        } catch (...) {
+            ok = false; // DFHack does not know buildreq's vtable: share the host's
+        }
+        std::memcpy(br_fresh.get(), static_cast<void *>(live_br()), kBrSize);
+        std::memcpy(static_cast<void *>(live_br()), br_resident.get(), kBrSize);
+        if (ok)
+            out.br = std::move(br_fresh);
+    }
     out.view = read_view();
     out.view.cur_textbox = nullptr;
     out.view.follow_unit = out.view.follow_item = -1;
@@ -191,6 +254,11 @@ void exchange(State &stashed) {
     auto *a = static_cast<uint8_t *>(static_cast<void *>(live()));
     auto *b = static_cast<uint8_t *>(stashed.mi.get());
     std::swap_ranges(a, a + kMiSize, b);
+    if (stashed.br && live_br()) {
+        auto *x = static_cast<uint8_t *>(static_cast<void *>(live_br()));
+        auto *y = static_cast<uint8_t *>(stashed.br.get());
+        std::swap_ranges(x, x + kBrSize, y);
+    }
 
     ViewGlobals mine = read_view();
     write_view(stashed.view);
@@ -208,8 +276,13 @@ bool destroy(State &stashed, std::string &err) {
     exchange(stashed);
     native::fns().main_interface_dtor(live());
     std::memcpy(static_cast<void *>(live()), stashed.mi.get(), kMiSize);
+    if (stashed.br && live_br()) {
+        destroy_buildreq(live_br());
+        std::memcpy(static_cast<void *>(live_br()), stashed.br.get(), kBrSize);
+    }
     write_view(stashed.view);
     stashed.mi.reset();
+    stashed.br.reset();
     return true;
 }
 

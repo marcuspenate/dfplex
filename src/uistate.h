@@ -36,6 +36,10 @@ struct ViewGlobals {
 struct State {
     struct Free { void operator()(void *p) const; };
     std::unique_ptr<void, Free> mi; // sizeof(df::main_interface) bytes, valid only at the live address
+    // df::global::buildreq (building placement: type, stage, material choices), the same way:
+    // a global outside main_interface that two players placing buildings would otherwise share.
+    // Empty if it could not be built (then that player shares the host's).
+    std::unique_ptr<void, Free> br;
     ViewGlobals view;
 
     bool empty() const { return !mi; }
@@ -55,6 +59,9 @@ void exchange(State &stashed);
 
 // Destroys a stashed state with DF's own destructor.
 bool destroy(State &stashed, std::string &err);
+
+// The building type a stashed state is placing / choosing materials for ("" if none).
+std::string placing(const State &s);
 
 // Developer: prints widget-tree sizes and open flags of a stashed state (reads only fields
 // that are valid away from the live address: vector sizes, plain values).

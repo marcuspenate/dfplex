@@ -292,3 +292,16 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      move your view yourself (the camera differs from where dfplex left it) or they leave;
      `/goto NAME` and `/goto ping` jump once. Applied with the follower's state live, before
      their input (clicks hit what they see) and before their render.
+   - Building placement is per player: `df::global::buildreq` (type being placed, stage,
+     material requirements and choices) lives outside main_interface, so two players placing
+     at once overwrote each other's (verified: p3 picked Bed, tester picked Chair, both were
+     then placing a Chair). It is now part of each UI state, handled like main_interface:
+     only ever live at its own address (it holds strings), built in place with DFHack's
+     constructor (protected; reached through an empty derived class, then DF's vtable pointer
+     restored), swapped with the rest of the state, destroyed in place (choices have virtual
+     destructors; requirements, messages plain). uivalid also records the items a stashed
+     buildreq points at (material candidates, specific-item choices) and cancels that
+     player's placement on swap-in if one is gone. Verified: two players hold Workshop/Chair/
+     Bed placements independently of each other and of the host; kicking a player mid-
+     placement tears it down cleanly. Not verified: actually placing (needs a real mouse --
+     DF reads the pointer position from SDL itself, so simulated or pushed events cannot).
