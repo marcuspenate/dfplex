@@ -25,7 +25,14 @@
 //   S_NOTICE    u8 kind, str text               kind 1 = leave prompt: the player tried to
 //                                               open a host-only menu (options: save, settings,
 //                                               quit); the client offers to leave instead.
-//                                               Clients ignore unknown message types.
+//                                               kind 2 = banner: shown over the frame until
+//                                               replaced; empty text removes it.
+//                                               Clients ignore unknown message types and kinds.
+//
+// Sessions: a player is identified by name (case-insensitive). Connecting under a name that is
+// already connected replaces that connection (S_REJECT to the old one); a player who left gets
+// their UI state back if they join again within the host's rejoin time. Clients reconnect by
+// themselves when a connection drops, but never after S_REJECT.
 
 #include <cstdint>
 #include <cstring>
@@ -58,6 +65,7 @@ enum Features : uint32_t {
 
 enum NoticeKind : uint8_t {
     N_LEAVE_PROMPT = 1,
+    N_BANNER = 2,
 };
 
 class Writer {

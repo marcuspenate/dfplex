@@ -138,6 +138,12 @@ public:
             return; // closing: our state is being torn down
         }
         ++n_render_;
+        if (auto sess = src_->session(); sess != session_) {
+            if (session_ != 0)
+                dfplex::log("viewer: new connection; fetching textures again");
+            session_ = sess;
+            initialized_ = false; // texture ids belong to the host process: start over
+        }
         auto f = src_->latest_frame();
         if (!f) {
             message(src_->status());
@@ -193,6 +199,8 @@ public:
             prompt_ = p;
         if (!prompt_.empty())
             draw_prompt();
+        else if (auto b = src_->banner(); !b.empty())
+            draw_banner(b);
     }
 
     void feed(std::set<df::interface_key> *keys) override {
@@ -284,6 +292,16 @@ private:
         DFHack::Screen::paintString(hi, x + 2, y + 3, choice);
     }
 
+    // One line in a box near the top, over the frame.
+    void draw_banner(const std::string &text) {
+        int w = int(text.size()) + 4;
+        int x = std::max(0, (gps->dimx - w) / 2), y = std::min(4, gps->dimy - 3);
+        DFHack::Screen::Pen bg(' ', DFHack::COLOR_YELLOW, DFHack::COLOR_BLACK);
+        for (int row = 0; row < 3; ++row)
+            DFHack::Screen::fillRect(bg, x, y + row, x + w - 1, y + row);
+        DFHack::Screen::paintString(bg, x + 2, y + 1, text);
+    }
+
     void message(const std::string &text) {
         if (text != last_message_)
             dfplex::log("viewer: showing \"" + text + "\"");
@@ -307,6 +325,7 @@ private:
     uint64_t n_render_ = 0, n_applied_ = 0, n_layout_skip_ = 0, n_apply_err_ = 0; // diagnostics
     std::string last_err_;
     std::string prompt_; // leave prompt from the host, shown over the frame until answered
+    uint32_t session_ = 0; // source's connection count at the last render
     std::string last_message_; // last text message() showed (logged on change)
 };
 

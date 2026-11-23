@@ -114,6 +114,8 @@ public:
     bool closed() override { return false; }
     bool host_adapts_layout() override { return (features_.load() & proto::F_LAYOUT) != 0; }
     void report_layout(const screenset::Layout &l) override {
+        if (layout_resend_.exchange(false))
+            sent_layout_ = {}; // a new connection: the host does not know our window yet
         if (!connected_ || !host_adapts_layout() || l == sent_layout_)
             return;
         sent_layout_ = l;
@@ -126,6 +128,11 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         return std::exchange(prompt_, std::string());
     }
+    std::string banner() override {
+        std::lock_guard<std::mutex> lk(mu_);
+        return banner_.empty() ? host_banner_ : banner_;
+    }
+    uint32_t session() override { return session_.load(); }
 
     std::string describe() {
         std::lock_guard<std::mutex> lk(mu_);
@@ -164,11 +171,13 @@ private:
     // threads: its WebSocket client keeps a thread_local std::random_device for masking keys,
     // and a thread_local with a destructor on DF's never-ending simulation thread pins this
     // plugin in memory for good (unload/reload would silently keep running the old code).
+    // Messages are only queued while a connection is open (opened by hello, see session()):
+    // nothing from a lost connection may reach the next one before its hello.
     void send(const proto::Writer &w) {
         {
             std::lock_guard<std::mutex> lk(out_mu_);
-            if (outq_.size() > 1024)
-                return; // connection is not draining; drop rather than grow without bound
+            if (!session_open_ || outq_.size() > 1024)
+                return; // not connected, or the connection is not draining
             outq_.push_back(w.data());
             ++queued_;
         }
@@ -179,8 +188,8 @@ private:
             std::deque<std::string> batch;
             {
                 std::unique_lock<std::mutex> lk(out_mu_);
-                out_cv_.wait(lk, [&] { return stopping_ || !outq_.empty(); });
-                if (stopping_ && outq_.empty())
+                out_cv_.wait(lk, [&] { return stopping_ || !session_open_ || !outq_.empty(); });
+                if (stopping_ || !session_open_)
                     return;
                 batch.swap(outq_);
             }
@@ -199,39 +208,104 @@ private:
         }
         dfplex::log("client: " + s);
     }
+    // Shown over the last frame (the status is only shown before the first frame).
+    void set_banner(const std::string &s) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (banner_ == s)
+                return;
+            banner_ = s;
+        }
+        if (!s.empty())
+            dfplex::log("client: banner: " + s);
+    }
+    // Sleeps up to `d`, waking early when the viewer closes.
+    void pause_for(std::chrono::milliseconds d) {
+        std::unique_lock<std::mutex> lk(out_mu_);
+        out_cv_.wait_for(lk, d, [&] { return stopping_.load(); });
+    }
     // first message of each kind from the host, for the log
     bool seen_frame_ = false, seen_textures_ = false, seen_consts_ = false;
 
+    enum class Outcome { NoConnection, Lost, Rejected, Stopped };
+
+    // Connects (again and again, if the connection drops after having been in the game) until
+    // the viewer closes, the host refuses us, or the host stays unreachable for kRetryFor.
     void run() {
         dfplex::log("client: connecting to " + host_ + ":" + std::to_string(port_) + " as '" + name_ +
                     "' (protocol " + std::to_string(proto::kVersion) + ", texture base " + std::to_string(base_) +
                     ", grid " + std::to_string(dimx_) + "x" + std::to_string(dimy_) + ", zoom " +
                     std::to_string(zoom_) + ")");
+        constexpr auto kRetryFor = std::chrono::minutes(5);
+        constexpr auto kRetryEvery = std::chrono::seconds(3);
+        std::chrono::steady_clock::time_point lost_at{};
+        int attempt = 0;
+        while (!stopping_) {
+            Outcome o = connect_once();
+            if (stopping_ || o == Outcome::Rejected)
+                break;
+            if (!ever_connected_) { // never got in: nothing to resume
+                set_status(o == Outcome::NoConnection
+                               ? "could not connect to " + host_ + ":" + std::to_string(port_) + "  (Esc: close)"
+                               : "disconnected from host  (Esc: close)");
+                break;
+            }
+            auto now = std::chrono::steady_clock::now();
+            if (o == Outcome::Lost && connected_once_this_round_) {
+                lost_at = now; // we were in the game: start counting again
+                attempt = 0;
+                dfplex::log("client: connection to the host lost; reconnecting");
+            } else if (lost_at == std::chrono::steady_clock::time_point{}) {
+                lost_at = now;
+            }
+            if (now - lost_at > kRetryFor) {
+                set_status("disconnected from host  (Esc: close)");
+                set_banner("Could not reach the host for 5 minutes; gave up.    Esc: close");
+                break;
+            }
+            ++attempt;
+            set_banner("Connection to the host lost. Reconnecting" +
+                       (attempt > 1 ? " (attempt " + std::to_string(attempt) + ")" : std::string()) +
+                       " ...    Esc: leave");
+            pause_for(kRetryEvery);
+        }
+        connected_ = false;
+    }
+
+    // One connection: hello, then messages until it ends.
+    Outcome connect_once() {
+        connected_once_this_round_ = false;
         httplib::ws::WebSocketClient ws("ws://" + host_ + ":" + std::to_string(port_) + proto::kPath);
         ws.set_connection_timeout(5);
         ws.set_tcp_nodelay(true);
-        if (!ws.connect()) {
-            set_status("could not connect to " + host_ + ":" + std::to_string(port_) + "  (Esc: close)");
-            return;
-        }
+        if (!ws.connect())
+            return Outcome::NoConnection;
         ws.set_read_timeout(1);
         {
             std::lock_guard<std::mutex> lk(send_mu_);
             ws_ = &ws;
         }
+        {
+            proto::Writer hello(proto::C_HELLO);
+            hello.put(proto::kVersion).put(base_).put(dimx_).put(dimy_).put(zoom_).str(name_).str(password_);
+            std::lock_guard<std::mutex> lk(out_mu_);
+            outq_.clear();
+            outq_.push_back(hello.data()); // first, before anything the DF thread queues
+            session_open_ = true;
+            ++queued_;
+        }
         std::thread writer([this] { writer_loop(); });
-        proto::Writer hello(proto::C_HELLO);
-        hello.put(proto::kVersion).put(base_).put(dimx_).put(dimy_).put(zoom_).str(name_).str(password_);
-        send(hello);
 
+        Outcome outcome = Outcome::Stopped;
+        bool done = false;
         std::vector<uint8_t> raw, tmp;
         std::string msg;
-        while (!stopping_) {
+        while (!stopping_ && !done) {
             auto res = ws.read(msg);
             if (res == httplib::ws::Timeout)
                 continue;
             if (res == httplib::ws::Fail) {
-                set_status("disconnected from host  (Esc: close)");
+                outcome = Outcome::Lost;
                 break;
             }
             if (res != httplib::ws::Binary || msg.empty())
@@ -249,14 +323,27 @@ private:
                 features_ = r.ok() ? features : 0;
                 dfplex::log(std::string("client: host renders me at ") +
                             (features_ & proto::F_LAYOUT ? "my own window size" : "its window size"));
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    textures_.clear(); // from the previous connection (texture ids are per host run)
+                    host_banner_.clear();
+                }
+                set_banner("");
+                layout_resend_ = true;
+                ++session_; // the viewer starts its texture map over
+                ever_connected_ = true;
                 connected_ = true;
                 break;
             }
-            case proto::S_REJECT:
-                set_status("host refused: " + r.str() + "  (Esc: close)");
+            case proto::S_REJECT: {
+                std::string why = r.str();
+                set_status("host refused: " + why + "  (Esc: close)");
+                set_banner("Disconnected: " + why + "    Esc: close");
                 connected_ = false;
-                stopping_ = true;
+                outcome = Outcome::Rejected;
+                done = true;
                 break;
+            }
             case proto::S_GPSCONST: {
                 uint32_t n = r.get<uint32_t>();
                 auto v = std::make_shared<std::vector<int64_t>>(n);
@@ -348,6 +435,11 @@ private:
                     dfplex::log("client: host notice: " + text);
                     std::lock_guard<std::mutex> lk(mu_);
                     prompt_ = text;
+                } else if (r.ok() && kind == proto::N_BANNER) {
+                    if (!text.empty())
+                        dfplex::log("client: host banner: " + text);
+                    std::lock_guard<std::mutex> lk(mu_);
+                    host_banner_ = text;
                 }
                 break;
             }
@@ -355,13 +447,22 @@ private:
                 break;
             }
         }
+        if (connected_)
+            connected_once_this_round_ = true;
         connected_ = false;
-        stopping_ = true;
+        {
+            std::lock_guard<std::mutex> lk(out_mu_);
+            session_open_ = false;
+            outq_.clear();
+        }
         out_cv_.notify_all();
         writer.join();
-        std::lock_guard<std::mutex> lk(send_mu_);
-        ws_ = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(send_mu_);
+            ws_ = nullptr;
+        }
         ws.close(); // on this thread, never DF's
+        return outcome;
     }
 
     std::string host_;
@@ -374,6 +475,11 @@ private:
     std::thread thread_;
     std::atomic<bool> stopping_{false}, connected_{false};
     std::string prompt_; // guarded by mu_: pending host notice to show (take_prompt)
+    std::string banner_, host_banner_; // guarded by mu_: ours (connection), the host's (N_BANNER)
+    std::atomic<uint32_t> session_{0};  // connections that got a welcome
+    std::atomic<bool> ever_connected_{false}, connected_once_this_round_{false};
+    std::atomic<bool> layout_resend_{false};
+    bool session_open_ = false; // guarded by out_mu_
     std::atomic<uint32_t> features_{0};
     screenset::Layout sent_layout_; // DF thread only (report_layout)
     std::mutex send_mu_; // guards ws_ (used by the writer thread; reset when run() ends)

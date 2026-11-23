@@ -39,7 +39,9 @@
 
 #include <SDL_surface.h>
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdio>
 #ifdef _WIN32
 #  include <windows.h>
@@ -71,7 +73,8 @@ constexpr int32_t kMinZoom = 64, kMaxZoom = 256, kZoomStep = 32; // DF's map zoo
 
 struct Conn {
     int id = 0;
-    std::string name, addr;
+    std::string name, addr, ip;
+    std::string key; // name, lower-cased: identifies the player (rejoin, bans, takeover)
     httplib::ws::WebSocket *ws = nullptr; // valid while the handler runs
 
     std::mutex mu;
@@ -82,6 +85,9 @@ struct Conn {
     bool can_send_frame = true;                         // previous frame acknowledged
     bool need_keyframe = false;                         // client lost delta sync
     bool closed = false;
+    bool close_after_send = false; // kicked: the writer sends the outbox, then closes
+    bool keep_state = true;        // on leaving, park the UI state for a rejoin
+    std::string kick_reason;       // why the host closed this connection (logged)
     // reader -> simulation thread
     std::deque<proto::Input> inputs;
     std::vector<int64_t> tex_requests;
@@ -118,13 +124,29 @@ struct Conn {
     int32_t zoom = 192;                             // this player's map zoom
     std::string layout_error;                       // last screen-set failure (logged once)
     Clock::time_point joined_at = Clock::now();
+    // same player's previous connection, being replaced: its UI state passes to this one
+    std::weak_ptr<Conn> predecessor;
     // stats
     std::atomic<uint64_t> frames_sent{0}, bytes_sent{0}, tex_changed{0}, passes{0}, captured{0}, identical{0}, inputs_rx{0};
 };
 
-std::mutex g_mu; // guards g_conns, g_next_id
+// A player who left: their UI state (open menus, camera) waits for them to join again under
+// the same name, for up to g_rejoin.
+struct Parked {
+    int id = 0; // they get their id (and so their color) back
+    std::string key, name;
+    uistate::State ui;
+    uivalid::Refs refs;
+    int32_t zoom = 192;
+    Clock::time_point since;
+};
+
+std::mutex g_mu; // guards g_conns, g_next_id, g_parked's list, g_bans
 std::vector<std::shared_ptr<Conn>> g_conns;
+std::vector<Parked> g_parked; // UI states are only moved/destroyed on the simulation thread
 int g_next_id = 1;
+std::vector<std::string> g_bans; // IPs and "name:KEY"
+std::chrono::minutes g_rejoin{10};
 
 std::unique_ptr<httplib::Server> g_server;
 std::thread g_server_thread;
@@ -147,6 +169,46 @@ std::string who(const Conn &c) {
     return "'" + c.name + "' (#" + std::to_string(c.id) + ", " + c.addr + ")";
 }
 
+std::string lower(std::string s) {
+    for (auto &ch : s)
+        ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    return s;
+}
+
+// Names are drawn with DF's font (CP437): printable ASCII only, trimmed, at most 24 chars.
+std::string clean_name(const std::string &raw) {
+    std::string n;
+    for (char ch : raw)
+        n += (ch >= 0x20 && ch < 0x7f) ? ch : '?';
+    auto b = n.find_first_not_of(' '), e = n.find_last_not_of(' ');
+    n = b == std::string::npos ? std::string() : n.substr(b, e - b + 1);
+    return n.substr(0, 24);
+}
+
+bool banned_locked(const std::string &ip, const std::string &key) { // g_mu held
+    for (auto &b : g_bans)
+        if (b == ip || b == "name:" + key)
+            return true;
+    return false;
+}
+
+// Closes a connection from the host's side, telling the client why. keep_state: park their UI
+// state for a rejoin (a takeover by their own new connection) instead of destroying it.
+void kick(Conn &c, const std::string &reason, bool keep_state) {
+    proto::Writer w(proto::S_REJECT);
+    w.str(reason);
+    {
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (c.closed || c.close_after_send)
+            return;
+        c.kick_reason = reason;
+        c.keep_state = keep_state;
+        c.outbox.push_back(std::move(w.data()));
+        c.close_after_send = true;
+    }
+    c.cv.notify_one();
+}
+
 void push_msg(Conn &c, std::string msg) {
     {
         std::lock_guard<std::mutex> lk(c.mu);
@@ -166,12 +228,14 @@ void writer_loop(std::shared_ptr<Conn> c) {
     for (;;) {
         std::shared_ptr<const std::vector<uint8_t>> f;
         std::deque<std::string> msgs;
+        bool close_now = false;
         {
             std::unique_lock<std::mutex> lk(c->mu);
             c->cv.wait(lk, [&] { return c->closed || !c->outbox.empty() || (c->frame && c->can_send_frame); });
             if (c->closed)
                 return;
             msgs.swap(c->outbox);
+            close_now = c->close_after_send;
             if (c->need_keyframe) {
                 last.clear();
                 c->need_keyframe = false;
@@ -184,6 +248,11 @@ void writer_loop(std::shared_ptr<Conn> c) {
         for (auto &m : msgs)
             if (!send(*c, m))
                 goto broken;
+        if (close_now) { // kicked: the rejection is out; the reader closes the socket
+            std::lock_guard<std::mutex> lk(c->mu);
+            c->closed = true;
+            return;
+        }
         if (!f)
             continue;
         if (last.size() == f->size() && std::memcmp(last.data(), f->data(), f->size()) == 0) {
@@ -258,26 +327,55 @@ void handle(const httplib::Request &req, httplib::ws::WebSocket &ws) {
     if (!g_password.empty() && password != g_password)
         return refuse(password.empty() ? "this host needs a password: dfplex join HOST NAME PASSWORD"
                                        : "wrong password");
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        int active = 0;
-        for (auto &other : g_conns)
-            active += !other->closed;
-        if (active >= g_max_players)
-            return refuse("the host is full (" + std::to_string(g_max_players) + " players)");
-    }
     auto c = std::make_shared<Conn>();
     c->ws = &ws;
-    c->name = name.empty() ? "player" : name.substr(0, 32);
+    c->name = clean_name(name);
+    if (c->name.empty())
+        c->name = "player";
+    c->key = lower(c->name);
     c->addr = addr;
+    c->ip = req.remote_addr;
     c->zoom = std::clamp((zoom + 16) / 32 * 32, kMinZoom, kMaxZoom); // start at their own zoom
+    if (c->key == "host")
+        return refuse("the name 'host' is reserved; join with another name");
+    std::string resumed; // how this player's place was kept, for the log
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        c->id = g_next_id++;
+        if (banned_locked(c->ip, c->key))
+            return refuse("you are banned from this host", "ban list");
+        // The same player connecting again (their client reconnecting, or a second window)
+        // replaces their old connection and takes over its UI state.
+        std::shared_ptr<Conn> old;
+        int active = 0;
+        for (auto &other : g_conns) {
+            std::lock_guard<std::mutex> lk2(other->mu);
+            if (other->closed || other->close_after_send)
+                continue;
+            if (other->key == c->key)
+                old = other;
+            else
+                ++active;
+        }
+        if (!old && active >= g_max_players)
+            return refuse("the host is full (" + std::to_string(g_max_players) + " players)");
+        if (old) {
+            c->id = old->id;
+            c->predecessor = old;
+            resumed = ", replacing their connection from " + old->addr;
+        } else if (auto it = std::find_if(g_parked.begin(), g_parked.end(),
+                                          [&](const Parked &p) { return p.key == c->key; });
+                   it != g_parked.end()) {
+            c->id = it->id;
+            resumed = ", rejoining";
+        } else {
+            c->id = g_next_id++;
+        }
         g_conns.push_back(c);
+        if (old)
+            kick(*old, "you joined again from somewhere else; this connection was closed", true);
     }
     log_event(who(*c) + " joined (client grid " + std::to_string(dimx) + "x" + std::to_string(dimy) +
-              ", zoom " + std::to_string(zoom) + ")");
+              ", zoom " + std::to_string(zoom) + resumed + ")");
     {
         proto::Writer w(proto::S_WELCOME);
         w.put(proto::kVersion).str("connected to dfplex host as '" + c->name + "'").put(uint32_t(proto::F_LAYOUT));
@@ -289,18 +387,18 @@ void handle(const httplib::Request &req, httplib::ws::WebSocket &ws) {
     std::string why = "host stopped hosting";
     while (g_running) {
         auto res = ws.read(msg);
+        {
+            std::lock_guard<std::mutex> lk(c->mu);
+            if (c->closed) {
+                why = c->kick_reason.empty() ? "sending to the client failed" : "closed by the host: " + c->kick_reason;
+                break;
+            }
+        }
         if (res == httplib::ws::Timeout)
             continue;
         if (res == httplib::ws::Fail) {
             why = "connection closed by the client or lost";
             break;
-        }
-        {
-            std::lock_guard<std::mutex> lk(c->mu);
-            if (c->closed) {
-                why = "sending to the client failed";
-                break;
-            }
         }
         if (res != httplib::ws::Binary || msg.empty())
             continue;
@@ -569,14 +667,29 @@ presence::Cursor g_host_cursor; // the host's cursor this frame (simulation thre
 std::vector<presence::Cursor> g_fake_cursors; // dev: injected participants (`dfplex fake-cursor`)
 
 
-// Destroys a connection's UI state with DF's destructor (simulation thread / core held).
-void drop_ui(Conn &c) {
-    c.screens.destroy();
-    if (c.ui.empty())
+// Destroys a UI state with DF's destructor (simulation thread / core held).
+void drop_ui(uistate::State &ui) {
+    if (ui.empty())
         return;
     std::string err;
-    if (!uistate::destroy(c.ui, err))
-        c.ui.mi.reset(); // cannot run DF's destructor: leak the heap objects rather than crash
+    if (!uistate::destroy(ui, err))
+        ui.mi.reset(); // cannot run DF's destructor: leak the heap objects rather than crash
+}
+
+void drop_ui(Conn &c) {
+    c.screens.destroy();
+    drop_ui(c.ui);
+}
+
+// Forgets every kept place (simulation thread / core held).
+void drop_parked() {
+    std::vector<Parked> all;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        all.swap(g_parked);
+    }
+    for (auto &p : all)
+        drop_ui(p.ui);
 }
 
 // Is a pass worth doing for this player now? (queued input, or the writer wants a frame)
@@ -921,8 +1034,9 @@ IMPLEMENT_VMETHOD_INTERPOSE_PRIO(dwarfmode_hook, render, 200);
 
 } // namespace
 
-bool start(const std::string &bind_address, int port, const std::string &password, int max_players,
-           std::string &err) {
+bool start(const config::Config &cfg, std::string &err) {
+    const std::string &bind_address = cfg.bind;
+    const int port = cfg.port;
     if (g_running) {
         err = "already hosting on " + g_bind + ":" + std::to_string(g_port);
         return false;
@@ -953,8 +1067,13 @@ bool start(const std::string &bind_address, int port, const std::string &passwor
     g_server = std::move(svr);
     g_bind = bind_address;
     g_port = port;
-    g_password = password;
-    g_max_players = max_players > 0 ? max_players : 8;
+    g_password = cfg.password;
+    g_max_players = cfg.max_players > 0 ? cfg.max_players : 8;
+    g_rejoin = std::chrono::minutes(std::max(0, cfg.rejoin_minutes));
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_bans = cfg.bans;
+    }
     g_running = true;
     g_server_thread = std::thread([] { g_server->listen_after_bind(); });
     return true;
@@ -984,6 +1103,7 @@ void stop() {
     g_server.reset();
     for (auto &c : conns())
         drop_ui(*c);
+    drop_parked();
     std::lock_guard<std::mutex> lk(g_mu);
     g_conns.clear();
 }
@@ -1006,6 +1126,108 @@ void on_world_unloaded() {
         drop_ui(*c);
         c->ui_error.clear();
     }
+    drop_parked(); // their menus refer to the world that just went away
+}
+
+namespace {
+
+// "#3", or a player name (any case)
+std::shared_ptr<Conn> find_player(const std::string &target) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (auto &c : g_conns) {
+        std::lock_guard<std::mutex> lk2(c->mu);
+        if (c->closed || c->close_after_send)
+            continue;
+        if ((target.size() > 1 && target[0] == '#' && target.substr(1) == std::to_string(c->id)) ||
+            c->key == lower(target))
+            return c;
+    }
+    return nullptr;
+}
+
+bool persist_bans(std::string &err) {
+    std::vector<std::string> copy;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        copy = g_bans;
+    }
+    return config::save_bans(copy, err);
+}
+
+} // namespace
+
+bool kick(const std::string &target, const std::string &reason, std::string &done, std::string &err) {
+    if (!g_running) {
+        err = "not hosting";
+        return false;
+    }
+    auto c = find_player(target);
+    if (!c) {
+        err = "no player '" + target + "' is connected (see dfplex status)";
+        return false;
+    }
+    std::string why = reason.empty() ? "kicked by the host" : "kicked by the host: " + reason;
+    kick(*c, why, false); // their open menus are forgotten: kicking also fixes a stuck player
+    log_event(who(*c) + " kicked" + (reason.empty() ? "" : ": " + reason));
+    done = "kicked '" + c->name + "'";
+    return true;
+}
+
+bool ban(const std::string &target, std::string &done, std::string &err) {
+    auto c = g_running ? find_player(target) : nullptr;
+    std::string entry;
+    if (c)
+        entry = c->ip; // a connected player: their address
+    else if (target.rfind("name:", 0) == 0)
+        entry = "name:" + lower(target.substr(5));
+    else if (target.find_first_not_of("0123456789.:abcdefABCDEF") == std::string::npos && target.find_first_of(".:") != std::string::npos)
+        entry = target; // an IP address
+    else
+        entry = "name:" + lower(target);
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (std::find(g_bans.begin(), g_bans.end(), entry) == g_bans.end())
+            g_bans.push_back(entry);
+    }
+    if (!persist_bans(err))
+        return false;
+    done = "banned " + entry;
+    if (c) {
+        kick(*c, "banned by the host", false);
+        log_event(who(*c) + " banned (" + entry + ")");
+        done += " ('" + c->name + "', disconnected)";
+    } else {
+        log_event("banned " + entry);
+    }
+    return true;
+}
+
+bool unban(const std::string &target, std::string &done, std::string &err) {
+    size_t n = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        auto before = g_bans.size();
+        g_bans.erase(std::remove_if(g_bans.begin(), g_bans.end(),
+                                    [&](const std::string &b) {
+                                        return b == target || b == "name:" + lower(target) || b == lower(target);
+                                    }),
+                     g_bans.end());
+        n = before - g_bans.size();
+    }
+    if (!n) {
+        err = "'" + target + "' is not banned (see dfplex bans)";
+        return false;
+    }
+    if (!persist_bans(err))
+        return false;
+    log_event("unbanned " + target);
+    done = "unbanned " + target;
+    return true;
+}
+
+std::vector<std::string> bans() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return g_bans;
 }
 
 void print_status(DFHack::color_ostream &out) {
@@ -1033,15 +1255,20 @@ void print_status(DFHack::color_ostream &out) {
             out.print("      screen: {}, zoom {}, force_full {}\n", c->screens.layout().str(), c->screens.zoom(),
                       c->screens.force_full());
     }
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (auto &p : g_parked)
+        out.print("  '{}' left {} s ago; their place is kept for {} min\n", p.name,
+                  std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - p.since).count(), g_rejoin.count());
 }
 
 void update() {
     if (!g_running)
         return;
 
-    // lifecycle: drop closed connections (destroying their UI state here, on this thread),
-    // give new ones their own UI state once a fortress is up
+    // lifecycle (UI states are only ever created, moved and destroyed here, on this thread)
+    auto now = Clock::now();
     {
+        // closed connections: park the player's UI state for a rejoin, or destroy it
         std::vector<std::shared_ptr<Conn>> closed;
         {
             std::lock_guard<std::mutex> lk(g_mu);
@@ -1052,20 +1279,84 @@ void update() {
             }
         }
         for (auto &c : closed) {
-            drop_ui(*c);
+            bool keep;
+            {
+                std::lock_guard<std::mutex> lk(c->mu);
+                keep = c->keep_state;
+            }
+            c->screens.destroy();
+            std::vector<Parked> replaced;
+            if (keep && !c->ui.empty() && g_rejoin.count() > 0) {
+                Parked p;
+                p.id = c->id;
+                p.key = c->key;
+                p.name = c->name;
+                p.ui = std::move(c->ui);
+                p.refs = std::move(c->refs);
+                p.zoom = c->zoom;
+                p.since = now;
+                std::lock_guard<std::mutex> lk(g_mu);
+                for (auto it = g_parked.begin(); it != g_parked.end();)
+                    if (it->key == p.key) {
+                        replaced.push_back(std::move(*it));
+                        it = g_parked.erase(it);
+                    } else {
+                        ++it;
+                    }
+                g_parked.push_back(std::move(p));
+            } else {
+                drop_ui(*c);
+            }
+            for (auto &r : replaced)
+                drop_ui(r.ui);
             std::lock_guard<std::mutex> lk(g_mu);
             g_conns.erase(std::remove(g_conns.begin(), g_conns.end(), c), g_conns.end());
+        }
+        // places kept too long
+        std::vector<Parked> expired;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            for (auto it = g_parked.begin(); it != g_parked.end();)
+                if (now - it->since > g_rejoin) {
+                    expired.push_back(std::move(*it));
+                    it = g_parked.erase(it);
+                } else {
+                    ++it;
+                }
+        }
+        for (auto &p : expired) {
+            log_event("'" + p.name + "' did not come back within " + std::to_string(g_rejoin.count()) +
+                      " min; their open menus and camera are forgotten");
+            drop_ui(p.ui);
         }
     }
     auto cs = conns();
     if (cs.empty())
         return;
-    for (auto &c : cs)
-        maintain_screens(*c);
-    apply_player_inputs();
+    // players without a UI state: their own from before (rejoin), or a new one once a fortress is up
     for (auto &c : cs) {
         if (!c->ui.empty())
             continue;
+        if (auto prev = c->predecessor.lock(); prev && !prev->ui.empty())
+            continue; // their previous connection still has it; parked once it has closed
+        std::optional<Parked> back;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            auto it = std::find_if(g_parked.begin(), g_parked.end(), [&](const Parked &p) { return p.key == c->key; });
+            if (it != g_parked.end()) {
+                back = std::move(*it);
+                g_parked.erase(it);
+            }
+        }
+        if (back) {
+            c->ui = std::move(back->ui);
+            c->refs = std::move(back->refs);
+            c->zoom = back->zoom;
+            c->ui_error.clear();
+            auto secs = std::chrono::duration_cast<std::chrono::seconds>(now - back->since).count();
+            log_event(who(*c) + " is back where they left off " + std::to_string(secs) + " s ago");
+            continue;
+        }
         std::string err;
         if (uistate::can_operate(err) && uistate::create(c->ui, err)) {
             c->ui_error.clear();
@@ -1076,6 +1367,9 @@ void update() {
             c->ui_error = err;
         }
     }
+    for (auto &c : cs)
+        maintain_screens(*c);
+    apply_player_inputs();
 
     for (auto &c : cs) {
         if (!c->consts_sent) {
@@ -1093,7 +1387,6 @@ void update() {
 
     // Players without their own UI state yet (no fortress loaded) watch the host's screen.
     static Clock::time_point last_capture;
-    auto now = Clock::now();
     if (now - last_capture < kFrameInterval)
         return;
     std::shared_ptr<std::vector<uint8_t>> f;

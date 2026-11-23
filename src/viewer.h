@@ -46,6 +46,10 @@ public:
     virtual bool closed() { return false; }
     // A prompt the host asked to show (empty if none), returned once.
     virtual std::string take_prompt() { return {}; }
+    // Text to show over the frame for now (connection trouble, host notices), or empty.
+    virtual std::string banner() { return {}; }
+    // Changes whenever a new connection starts: textures must be fetched again.
+    virtual uint32_t session() { return 0; }
     // This DF's own window, reported every frame (sent to the host when it changes).
     virtual void report_layout(const screenset::Layout &) {}
     // Does the host render this player at their own window size and zoom (F_LAYOUT)?

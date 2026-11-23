@@ -180,9 +180,13 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
         auto cfg = dfplex::config::load(note);
         if (!note.empty())
             out.printerr("dfplex: {}\n", note);
-        int port = params.size() > 1 ? atoi(params[1].c_str()) : cfg.port;
-        std::string bind = params.size() > 2 ? params[2] : cfg.bind;
-        if (port <= 0 || port > 65535 || !dfplex::host::start(bind, port, cfg.password, cfg.max_players, err)) {
+        if (params.size() > 1)
+            cfg.port = atoi(params[1].c_str());
+        if (params.size() > 2)
+            cfg.bind = params[2];
+        int port = cfg.port;
+        std::string bind = cfg.bind;
+        if (port <= 0 || port > 65535 || !dfplex::host::start(cfg, err)) {
             out.printerr("dfplex: {}\n", err.empty() ? "invalid port" : err);
             return CR_FAILURE;
         }
@@ -215,6 +219,28 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
     }
     if (params[0] == "leave") {
         dfplex::client::leave();
+        return CR_OK;
+    }
+    if ((params[0] == "kick" || params[0] == "ban" || params[0] == "unban") && params.size() >= 2) {
+        std::string done, err, reason;
+        for (size_t i = 2; i < params.size(); ++i)
+            reason += (reason.empty() ? "" : " ") + params[i];
+        bool ok = params[0] == "kick"  ? dfplex::host::kick(params[1], reason, done, err)
+                  : params[0] == "ban" ? dfplex::host::ban(params[1], done, err)
+                                       : dfplex::host::unban(params[1], done, err);
+        if (!ok) {
+            out.printerr("dfplex: {}\n", err);
+            return CR_FAILURE;
+        }
+        out.print("dfplex: {}\n", done);
+        return CR_OK;
+    }
+    if (params[0] == "bans") {
+        auto list = dfplex::host::bans();
+        if (list.empty())
+            out.print("dfplex: nobody is banned\n");
+        for (auto &b : list)
+            out.print("  {}\n", b);
         return CR_OK;
     }
     if (params[0] == "scan" && params.size() == 3) {
@@ -298,6 +324,9 @@ DFhackCExport command_result plugin_init(color_ostream &out, std::vector<PluginC
         "dfplex host [PORT [BIND]] | dfplex host stop\n"
         "    Let other players join this fortress. Settings (port, password, max players) are in\n"
         "    dfhack-config/dfplex.json.\n"
+        "dfplex kick PLAYER [REASON]   disconnect a player (PLAYER: name or #id, see status)\n"
+        "dfplex ban PLAYER|IP|name:NAME | dfplex unban ENTRY | dfplex bans\n"
+        "    Refuse a player from now on (a connected player is banned by IP address).\n"
         "dfplex join HOST[:PORT] [NAME [PASSWORD]] | dfplex leave\n"
         "    Join a dfplex host; your DF shows and controls the host's fortress.\n"
         "dfplex hotseat [list|new NAME|switch NAME|next|delete NAME]\n"
@@ -316,7 +345,7 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
         auto cfg = dfplex::config::load(note);
         if (!note.empty())
             out.printerr("dfplex: {}\n", note);
-        if (!dfplex::host::start(cfg.bind, cfg.port, cfg.password, cfg.max_players, err)) {
+        if (!dfplex::host::start(cfg, err)) {
             out.printerr("dfplex: {}\n", err);
             return CR_FAILURE;
         }

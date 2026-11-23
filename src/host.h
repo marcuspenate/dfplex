@@ -6,13 +6,15 @@
 // plugin_onupdate) only copies the latest frame, reads requested textures, and applies input.
 
 #include <string>
+#include <vector>
+
+#include "config.h"
 
 namespace DFHack { class color_ostream; }
 
 namespace dfplex::host {
 
-bool start(const std::string &bind_address, int port, const std::string &password, int max_players,
-           std::string &err);
+bool start(const config::Config &cfg, std::string &err);
 void stop();
 bool running();
 void print_status(DFHack::color_ostream &out);
@@ -21,6 +23,16 @@ void print_status(DFHack::color_ostream &out);
 void update();
 // The world went away: drop every player's UI state (recreated when a fortress loads).
 void on_world_unloaded();
+// Player management (command context, core held). `target` is a player name or "#ID";
+// `done` describes what happened.
+// kick: disconnect them (they may join again; their open menus are forgotten).
+bool kick(const std::string &target, const std::string &reason, std::string &done, std::string &err);
+// ban: a connected player's IP address, or an IP, or a name ("name:NAME" or a bare name);
+// saved in the config file. Banning a connected player also disconnects them.
+bool ban(const std::string &target, std::string &done, std::string &err);
+bool unban(const std::string &target, std::string &done, std::string &err);
+std::vector<std::string> bans();
+
 // Dev: draw a fake participant's cursor at a map tile in every view.
 void fake_cursor(const std::string &name, int x, int y, int z);
 

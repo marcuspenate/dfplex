@@ -245,5 +245,21 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      menus, cameras, zooms; clicks hit-tested at each player's own layout; 49 inputs from each
      in a burst without disturbing the host. Host ~48 gfps alone, 46 with one player, 40 with
      two (one extra DF render per player per frame).
-   TODO: Windows host support, chat, packaging/installing into the user's Steam DF, upstream
+   TODO: Windows host support, packaging/installing into the user's Steam DF, upstream
    the DFHack export, help popups opened by the host pause everyone (DF behavior).
+5. **Multiplayer experience** -- in progress (2026-11-23).
+   - Sessions. A player is their name (case-insensitive; printable ASCII, 24 chars; "host" is
+     reserved). When a connection closes, the player's UI state is *parked* (screen set freed)
+     for `rejoin_minutes` (config, default 10) and handed back, with their id (so their
+     color), zoom and object refs, when the same name joins again -- verified: leave, rejoin,
+     same panel and list selection. A second connection under a connected name replaces the
+     first (S_REJECT "you joined again from somewhere else" to the old one, whose state passes
+     to the new one once it has closed); that also covers a half-open connection the host has
+     not noticed yet. Clients reconnect by themselves when a connection drops after having
+     been in the game (every 3 s for up to 5 min; a banner over the last frame says so; Esc
+     leaves), never after S_REJECT; each new connection re-fetches textures (ids belong to the
+     host process). Parked states are dropped when the world unloads or hosting stops.
+   - `dfplex kick PLAYER [REASON]` (state dropped: also unsticks a player),
+     `dfplex ban PLAYER|IP|name:NAME` (a connected player is banned by IP), `unban`, `bans`;
+     bans live in the config file. The client shows S_REJECT reasons in a banner over the
+     frame (S_NOTICE kind 2 lets the host show one too).
