@@ -270,8 +270,9 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      players at once (HUD revision vs. the one in their last frame).
    - Pause policy (`"pause"` in the config, `dfplex pause POLICY` at runtime): anyone (DF's
      behaviour), host (players' pause key/button undone, with a notice), consensus (anyone
-     pauses; resuming waits until everyone who paused has resumed; pauses by DF itself anyone
-     may resume). The pause flag is compared around each fed player input and around the
+     pauses; resuming waits until everyone who paused has resumed; pausing during someone
+     else's pause holds it too, so anyone can step away; pauses by DF itself anyone may
+     resume). The pause flag is compared around each fed player input and around the
      host's own feed (vmethod hook on viewscreen_dwarfmodest::feed); a change dfplex did not
      see (DF pausing itself, a click handled outside feed) is checked each update -- under
      consensus a resume behind a holder's back is undone. Verified with host + 2 players.

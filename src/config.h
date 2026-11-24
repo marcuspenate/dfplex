@@ -8,7 +8,8 @@
 //   rejoin_minutes  how long a player who left keeps their place (open menus, camera, zoom):
 //                   joining again under the same name within that time picks it up again
 //   pause           who may pause and resume: "anyone", "host" or "consensus" (anyone pauses;
-//                   the game resumes once everyone who paused has resumed)
+//                   the game resumes once everyone who paused has resumed; pausing while
+//                   others hold it paused holds it too)
 //   bans            refused players: IP addresses, or "name:NAME" (managed with dfplex ban)
 //   join            the last game this DF joined successfully (saved on each successful join;
 //                   the defaults of gui/dfplex and of a plain `dfplex join`): address is

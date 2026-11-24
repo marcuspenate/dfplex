@@ -41,16 +41,24 @@ bool Arbiter::on_toggle(int id, const std::string &who, bool was, std::string &n
         }
         break;
     case Policy::Consensus:
-        if (want) {
+        // the pause key holds and lets go of one's own pause
+        if (!was) { // pausing: held until they resume
             holds_[id] = who;
-        } else {
-            holds_.erase(id);
+            break;
+        }
+        if (holds_.erase(id)) { // letting go of their own
             if (!holds_.empty()) {
                 notice = "Still paused: waiting for " + holders() + " to resume.";
                 return true;
             }
+            break;
         }
-        break;
+        if (!holds_.empty()) { // paused by others: hold it with them
+            holds_[id] = who;
+            notice = "You are holding the pause too: the game resumes once " + holders() + " have resumed.";
+            return true;
+        }
+        break; // paused by DF itself: anyone resumes
     }
     if (want)
         paused_by_ = who;

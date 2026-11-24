@@ -3,8 +3,10 @@
 //
 //   anyone     anyone pauses and resumes (DF's own behaviour; the default)
 //   host       only the host pauses and resumes; players' pause key and button do nothing
-//   consensus  anyone pauses; the game resumes only once everyone who paused has resumed
-//              (a pause by DF itself -- an announcement, an autosave -- anyone may resume)
+//   consensus  anyone pauses; the game resumes only once everyone who paused has resumed.
+//              Pausing while others hold the game paused holds it too (so a player can step
+//              away during someone else's pause). A pause by DF itself -- an announcement,
+//              an autosave -- anyone may resume.
 //
 // The host decides after each toggle: the participant's input already flipped DF's pause flag,
 // and on_toggle() says what it must be. Pure logic (no DF access), simulation thread only.
