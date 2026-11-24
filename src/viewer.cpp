@@ -14,6 +14,7 @@
 #include "modules/Screen.h"
 
 #include "df/enabler.h"
+#include "df/renderer.h"
 #include "df/global_objects.h"
 #include "df/graphic.h"
 #include "df/graphic_viewportst.h"
@@ -22,6 +23,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 using df::global::enabler;
 using df::global::gps;
@@ -70,22 +72,33 @@ struct SavedGps {
             window::request_size(screen_pixel_x, screen_pixel_y);
     }
 
-    // Clears the interface layers and map viewports so nothing of the remote frame lingers.
+    // Clears the interface layers so nothing of the remote frame lingers, in both of DF's
+    // buffer sets: gps and the renderer swap theirs every frame. Cells are emptied (all zero,
+    // as DF allocates them), not set to black spaces: a screen that leaves cells alone, like
+    // the title screen's top layer, would show those spaces as a black window.
     static void blank_buffers() {
         size_t cells = size_t(gps->dimx) * gps->dimy;
-        for (auto *scr : {gps->screen, gps->screen_top})
-            if (scr)
-                for (size_t i = 0; i < cells; ++i) {
-                    std::memset(scr + i * 8, 0, 8);
-                    scr[i * 8] = ' ';
-                }
-        for (auto *a : {gps->screentexpos, gps->screentexpos_lower, gps->screentexpos_anchored,
-                        gps->screentexpos_top, gps->screentexpos_top_lower, gps->screentexpos_top_anchored})
-            if (a)
-                std::memset(a, 0, cells * sizeof(long));
-        for (auto *f : {gps->screentexpos_flag, gps->screentexpos_top_flag})
-            if (f)
-                std::memset(f, 0, cells * sizeof(uint32_t));
+        auto blank = [&](uint8_t *scr, uint8_t *scr_top, std::initializer_list<long *> tex,
+                         std::initializer_list<uint32_t *> flags) {
+            for (auto *b : {scr, scr_top})
+                if (b)
+                    std::memset(b, 0, cells * 8);
+            for (auto *a : tex)
+                if (a)
+                    std::memset(a, 0, cells * sizeof(long));
+            for (auto *f : flags)
+                if (f)
+                    std::memset(f, 0, cells * sizeof(uint32_t));
+        };
+        blank(gps->screen, gps->screen_top,
+              {gps->screentexpos, gps->screentexpos_lower, gps->screentexpos_anchored, gps->screentexpos_top,
+               gps->screentexpos_top_lower, gps->screentexpos_top_anchored},
+              {gps->screentexpos_flag, gps->screentexpos_top_flag});
+        if (auto *r = enabler ? enabler->renderer : nullptr)
+            blank(r->screen, r->screen_top,
+                  {r->screentexpos, r->screentexpos_lower, r->screentexpos_anchored, r->screentexpos_top,
+                   r->screentexpos_top_lower, r->screentexpos_top_anchored},
+                  {r->screentexpos_flag, r->screentexpos_top_flag});
     }
 };
 
