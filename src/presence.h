@@ -54,12 +54,21 @@ struct Intent {
     int32_t x1 = 0, y1 = 0, x2 = 0, y2 = 0; // inclusive
     int32_t z1 = 0, z2 = 0;
     std::string what; // "dig", "stockpile", "Workshop/Carpenters" ...
+    bool drag = false;  // dragging out a rectangle (not placing a building)
     bool valid = false;
 };
 // From the live state (call with the participant's state live, after current()).
 Intent current_intent(const Cursor &cur);
-// Outlines everyone else's intent in their color, labelled, where it crosses the live view.
+// After DF has drawn a participant's own frame (their state live): remembers the tiles DF drew
+// for the rectangle they are dragging (a nine-slice it picks by tool: dig, chop, stockpile...),
+// so everyone else's view can show it the same way.
+void capture_drag_box(const Intent &mine);
+// Draws everyone else's intent where it crosses the live view, labelled: a rectangle being
+// dragged out with DF's own selection box tiles (as captured from their frame), anything else
+// (a building being placed, or before their box was seen) outlined in their colour.
 void draw_intents(const std::vector<Intent> &all, int self_id);
+// Developer: one line per intent (who, rectangle, whether their selection box tiles are known).
+std::string describe_intents(const std::vector<Intent> &all);
 
 // "Look here": a map tile someone marked (Ctrl-X), shown to everyone for a few seconds.
 struct Ping {

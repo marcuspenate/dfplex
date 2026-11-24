@@ -351,6 +351,22 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
         dfplex::host::fake_cursor(params[1], atoi(params[2].c_str()), atoi(params[3].c_str()), atoi(params[4].c_str()));
         return CR_OK;
     }
+    if (params[0] == "pin-mouse" && (params.size() == 2 || params.size() == 4)) { // dev
+        std::string err;
+        int x = params.size() == 4 ? atoi(params[2].c_str()) : -1, y = params.size() == 4 ? atoi(params[3].c_str()) : -1;
+        if (!dfplex::host::pin_mouse(params[1], x, y, err)) {
+            out.printerr("dfplex: {}\n", err);
+            return CR_FAILURE;
+        }
+        return CR_OK;
+    }
+    if (params[0] == "viewport-dump") { // dev: log the map-overlay tiles of everyone's next frame
+        if (params.size() == 3)
+            dfplex::host::request_viewport_dump(atoi(params[1].c_str()), atoi(params[2].c_str()));
+        else
+            dfplex::host::request_viewport_dump();
+        return CR_OK;
+    }
     if (params[0] == "window" && params.size() == 3) {
         if (!dfplex::window::request_size(atoi(params[1].c_str()), atoi(params[2].c_str()))) {
             out.printerr("dfplex: cannot resize the window\n");
@@ -403,6 +419,8 @@ DFhackCExport command_result plugin_init(color_ostream &out, std::vector<PluginC
         "dfplex scan TYPE FILE        (dev) list unsafe members of a df:: struct\n"
         "dfplex probe-fresh [FILE]    (dev) construct a main_interface in scratch memory\n"
         "dfplex frame-save FILE       (dev) save the current frame + its textures\n"
+        "dfplex viewport-dump [X Y]   (dev) log map layers of everyone's next frame\n"
+        "dfplex pin-mouse PLAYER [X Y] (dev) hold a player's hover at X Y (no X Y: off)\n"
         "dfplex frame-show FILE       (dev) show a saved frame in the viewer\n"));
     return CR_OK;
 }

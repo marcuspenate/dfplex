@@ -319,6 +319,15 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      building they are placing (their buildreq's position and DFHack's
      Buildings::getCorrectSize). Captured in each participant's pass. Verified: p3's carpenter
      workshop placement shows as a labelled 3x3 outline in the host's and tester's views.
+     A rectangle being dragged is drawn with DF's own selection box: DF draws it into the main
+     viewport's screentexpos_interface as a nine-slice it picks by tool (dig: 136215-136229
+     here, not named in df-structures), so after DF renders a participant's own frame the
+     pieces inside their rectangle are recorded (`presence::capture_drag_box`, boxes 3x3 or
+     larger) and everyone else's view paints the same pieces where the rectangle crosses it.
+     Until a participant's box has been seen (and for building placement) it stays a coloured
+     outline. Measured with `dfplex viewport-dump [X Y]` and `dfplex pin-mouse PLAYER X Y`
+     (a scripted client cannot hold a hover: its own DF re-reads the real pointer every frame).
+     Verified: tester's 7x6 dig drag shows as DF's gold box with dig marks for host and p3.
    - Conflict hints: uivalid's refs say which game objects each participant has open
      (stockpile settings, a zone, a work order, job details, a trade...); two participants with
      the same object open each get a HUD warning "tester also has this stockpile open". DF is

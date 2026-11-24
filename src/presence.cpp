@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <map>
 
 using df::global::enabler;
 using df::global::gps;
@@ -201,7 +202,7 @@ Intent current_intent(const Cursor &cur) {
                           ? pretty(ENUM_KEY_STR(main_designation_type, m.main_designation_selected))
                           : "selecting";
         }
-        in.valid = true;
+        in.drag = in.valid = true;
         return in;
     }
     // placing a building: its footprint where it would go
@@ -232,6 +233,33 @@ Intent current_intent(const Cursor &cur) {
     return in;
 }
 
+namespace {
+// DF's selection box pieces per participant, [column * 3 + row] (0 = not seen yet)
+std::map<int, std::array<int32_t, 9>> g_drag_boxes;
+
+int box_piece(int x, int y, const Intent &in) {
+    int col = x == in.x1 ? 0 : x == in.x2 ? 2 : 1, row = y == in.y1 ? 0 : y == in.y2 ? 2 : 1;
+    return col * 3 + row;
+}
+} // namespace
+
+void capture_drag_box(const Intent &mine) {
+    auto *vp = gps->main_viewport;
+    if (!mine.drag || !vp || !vp->screentexpos_interface)
+        return;
+    // a 3x3 box or larger has every piece (DF draws thin ones with other tiles)
+    if (mine.x2 - mine.x1 < 2 || mine.y2 - mine.y1 < 2)
+        return;
+    const int32_t wx = *df::global::window_x, wy = *df::global::window_y, wz = *df::global::window_z;
+    if (wz < mine.z1 || wz > mine.z2)
+        return;
+    auto &box = g_drag_boxes[mine.id];
+    for (int x = std::max(mine.x1, wx); x <= std::min(mine.x2, wx + vp->dim_x - 1); ++x)
+        for (int y = std::max(mine.y1, wy); y <= std::min(mine.y2, wy + vp->dim_y - 1); ++y)
+            if (int32_t v = vp->screentexpos_interface[(x - wx) * vp->dim_y + (y - wy)])
+                box[size_t(box_piece(x, y, mine))] = v;
+}
+
 void draw_intents(const std::vector<Intent> &all, int self_id) {
     auto *vp = gps->main_viewport;
     int32_t t = map_tile_px();
@@ -241,24 +269,35 @@ void draw_intents(const std::vector<Intent> &all, int self_id) {
     for (auto &in : all) {
         if (!in.valid || in.id == self_id || wz < in.z1 || wz > in.z2)
             continue;
-        // the outline, clipped to the view
+        // clipped to the view
         int x1 = std::max(in.x1 - wx, 0), x2 = std::min(in.x2 - wx, vp->dim_x - 1);
         int y1 = std::max(in.y1 - wy, 0), y2 = std::min(in.y2 - wy, vp->dim_y - 1);
         if (x1 > x2 || y1 > y2)
             continue;
-        DFHack::Screen::Pen marker(char(0), int8_t(0), int8_t(0), int(marker_texpos(in.color)));
-        auto put = [&](int x, int y) { DFHack::Screen::paintTile(marker, x, y, true); };
-        for (int x = x1; x <= x2; ++x) {
-            if (in.y1 - wy == y1)
-                put(x, y1);
-            if (in.y2 - wy == y2)
-                put(x, y2);
-        }
-        for (int y = y1; y <= y2; ++y) {
-            if (in.x1 - wx == x1)
-                put(x1, y);
-            if (in.x2 - wx == x2)
-                put(x2, y);
+        const std::array<int32_t, 9> *box = nullptr;
+        if (auto it = g_drag_boxes.find(in.id); in.drag && it != g_drag_boxes.end() &&
+                                                std::none_of(it->second.begin(), it->second.end(),
+                                                             [](int32_t v) { return v == 0; }))
+            box = &it->second;
+        if (box) { // DF's own selection box, as they see it
+            for (int x = x1; x <= x2; ++x)
+                for (int y = y1; y <= y2; ++y)
+                    vp->screentexpos_interface[x * vp->dim_y + y] = (*box)[size_t(box_piece(x + wx, y + wy, in))];
+        } else { // an outline in their colour
+            DFHack::Screen::Pen marker(char(0), int8_t(0), int8_t(0), int(marker_texpos(in.color)));
+            auto put = [&](int x, int y) { DFHack::Screen::paintTile(marker, x, y, true); };
+            for (int x = x1; x <= x2; ++x) {
+                if (in.y1 - wy == y1)
+                    put(x, y1);
+                if (in.y2 - wy == y2)
+                    put(x, y2);
+            }
+            for (int y = y1; y <= y2; ++y) {
+                if (in.x1 - wx == x1)
+                    put(x1, y);
+                if (in.x2 - wx == x2)
+                    put(x2, y);
+            }
         }
         // "name: what (WxH)" just above the top-left corner
         int sx = x1 * t / gps->tile_pixel_x, sy = y1 * t / gps->tile_pixel_y - 1;
@@ -268,6 +307,23 @@ void draw_intents(const std::vector<Intent> &all, int self_id) {
             DFHack::Screen::paintString(
                 DFHack::Screen::Pen(' ', DFHack::COLOR_BLACK, int8_t(label_color(in.color) & 7)), sx, sy, label);
     }
+}
+
+std::string describe_intents(const std::vector<Intent> &all) {
+    std::string s;
+    for (auto &in : all) {
+        s += " [" + in.name + (in.valid ? "" : " invalid") + (in.drag ? " drag " : " ") + std::to_string(in.x1) + "," +
+             std::to_string(in.y1) + "-" + std::to_string(in.x2) + "," + std::to_string(in.y2) + " z" +
+             std::to_string(in.z1) + " box";
+        auto it = g_drag_boxes.find(in.id);
+        if (it == g_drag_boxes.end())
+            s += " none";
+        else
+            for (auto v : it->second)
+                s += " " + std::to_string(v);
+        s += "]";
+    }
+    return s;
 }
 
 void draw_pings(const std::vector<Ping> &pings) {

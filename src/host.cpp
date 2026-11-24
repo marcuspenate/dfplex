@@ -50,6 +50,8 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
+#include <set>
 #include <cctype>
 #include <cstdio>
 #ifdef _WIN32
@@ -124,6 +126,7 @@ struct Conn {
         int32_t x = -1, y = -1, px = -1, py = -1;
         int8_t tracking = 0, lbut_down = 0, rbut_down = 0, mbut_down = 0;
     } mouse;
+    int32_t pin_x = -1, pin_y = -1; // dev: hover held here regardless of their client (-1: off)
     Clock::time_point last_pass{};
     std::atomic<int> idle_frames{0}; // consecutive captured frames the writer found unchanged
     bool dirty = false;              // input applied since this player's last render pass
@@ -744,6 +747,11 @@ void feed_input(df::viewscreen *screen, Conn &c, const proto::Input &in) {
             c.zoom = std::max(kMinZoom, c.zoom - kZoomStep);
     }
     remember_mouse(m, in);
+    if (c.pin_x >= 0 && !in.lbut && !in.rbut) { // dev: pinned hover (clicks still land where they are)
+        m.x = c.pin_x, m.y = c.pin_y, m.tracking = 1;
+        m.px = c.pin_x * gps->tile_pixel_x + gps->tile_pixel_x / 2;
+        m.py = c.pin_y * gps->tile_pixel_y + gps->tile_pixel_y / 2;
+    }
     apply_mouse(m);
     if (std::find(in.keys.begin(), in.keys.end(), int32_t(df::interface_key::CUSTOM_CTRL_X)) != in.keys.end())
         make_ping(c.id, c.name, presence::current(c.id, c.name, c.id));
@@ -1260,6 +1268,53 @@ void apply_player_inputs() {
 // Called from our viewscreen_dwarfmodest::render interpose, inside DF's render_things() while
 // the host's own UI state is live and DF's main thread is blocked: renders every remote player's
 // own view with their own UI state, and captures it.
+int g_dump_viewport = 0;          // frames left to dump in (dev)
+int g_dump_mouse_x = -1, g_dump_mouse_y = -1; // players' mouse during those frames (-1: their own)
+std::set<int> g_dumped_viewports; // participants dumped this time
+
+// Each distinct tile in some of the live view's layers: count and view-tile bounding box.
+void dump_viewport(const std::string &who) {
+    auto *vp = gps->main_viewport;
+    if (!vp)
+        return;
+    auto layer = [&](const char *name, const int32_t *a, int w, int h) {
+        if (!a)
+            return std::string();
+        std::map<int32_t, std::array<int, 5>> seen; // texpos -> count, x1, y1, x2, y2
+        for (int x = 0; x < w; ++x)
+            for (int y = 0; y < h; ++y) {
+                int32_t v = a[x * h + y];
+                if (!v)
+                    continue;
+                auto [it, fresh] = seen.try_emplace(v, std::array<int, 5>{0, x, y, x, y});
+                auto &c = it->second;
+                ++c[0];
+                c[1] = std::min(c[1], x), c[2] = std::min(c[2], y), c[3] = std::max(c[3], x), c[4] = std::max(c[4], y);
+            }
+        std::string s = std::string(" | ") + name + ":";
+        int n = 0;
+        for (auto &[tp, c] : seen) {
+            if (++n > 40) {
+                s += " ...";
+                break;
+            }
+            s += " " + std::to_string(tp) + ":n" + std::to_string(c[0]) + "@" + std::to_string(c[1]) + "," +
+                 std::to_string(c[2]) + "-" + std::to_string(c[3]) + "," + std::to_string(c[4]);
+        }
+        return s;
+    };
+    auto *r = df::global::selection_rect;
+    std::string s = who + " view " + std::to_string(vp->dim_x) + "x" + std::to_string(vp->dim_y) + " cam " +
+                    std::to_string(*df::global::window_x) + "," + std::to_string(*df::global::window_y) + " mouse " +
+                    std::to_string(gps->mouse_x) + "," + std::to_string(gps->mouse_y) + " selection " +
+                    (r ? std::to_string(r->start_x) + "," + std::to_string(r->start_y) : std::string("?"));
+    s += layer("designation", vp->screentexpos_designation, vp->dim_x, vp->dim_y);
+    s += layer("interface", vp->screentexpos_interface, vp->dim_x, vp->dim_y);
+    s += layer("signpost", vp->screentexpos_signpost, vp->dim_x, vp->dim_y);
+    s += layer("building_two", vp->screentexpos_building_two, vp->dim_x, vp->dim_y);
+    log_event(s);
+}
+
 template <class RenderNext>
 void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, RenderNext &&render_next) {
     auto now = Clock::now();
@@ -1309,8 +1364,18 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
             // the host's. Start each player's frame from a clean interface instead.
             if (own_screen)
                 c->screens.clear_interface();
+            if (g_dump_viewport > 0 && g_dump_mouse_x >= 0) {
+                gps->mouse_x = g_dump_mouse_x;
+                gps->mouse_y = g_dump_mouse_y;
+                gps->precise_mouse_x = g_dump_mouse_x * gps->tile_pixel_x + gps->tile_pixel_x / 2;
+                gps->precise_mouse_y = g_dump_mouse_y * gps->tile_pixel_y + gps->tile_pixel_y / 2;
+                enabler->tracking_on = 1;
+            }
             render_next(curtick);
             dm->widgets.render(curtick);
+            if (g_dump_viewport > 0 && g_dumped_viewports.insert(c->id).second)
+                dump_viewport(who(*c));
+            presence::capture_drag_box(c->intent);
             presence::draw_others(all_cursors(), c->id);
             presence::draw_minimap_boxes(all_cursors(), c->id);
             presence::draw_intents(all_intents(), c->id);
@@ -1378,6 +1443,16 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
             g_in_pass = false;
         }
         INTERPOSE_NEXT(render)(curtick);
+        if (passes)
+            presence::capture_drag_box(g_host_intent);
+        if (passes && g_dump_viewport > 0) {
+            if (g_dumped_viewports.insert(0).second) {
+                dump_viewport("host");
+                log_event("intents:" + presence::describe_intents(all_intents()));
+            }
+            if (--g_dump_viewport == 0)
+                g_dumped_viewports.clear();
+        }
         if (passes) { // the host sees everyone else's cursor too
             std::vector<presence::Cursor> v = g_fake_cursors;
             for (auto &c : conns())
@@ -1553,6 +1628,13 @@ void stop() {
 bool running() { return g_running; }
 
 
+void request_viewport_dump(int mouse_x, int mouse_y) {
+    g_dump_mouse_x = mouse_x;
+    g_dump_mouse_y = mouse_y;
+    g_dump_viewport = 100;
+    g_dumped_viewports.clear();
+}
+
 void fake_cursor(const std::string &name, int x, int y, int z) {
     presence::Cursor c;
     c.id = 1000 + int(g_fake_cursors.size());
@@ -1597,6 +1679,21 @@ bool persist_bans(std::string &err) {
 }
 
 } // namespace
+
+bool pin_mouse(const std::string &target, int x, int y, std::string &err) {
+    auto c = g_running ? find_player(target) : nullptr;
+    if (!c) {
+        err = "no such player: " + target;
+        return false;
+    }
+    c->pin_x = x, c->pin_y = y;
+    if (x >= 0) {
+        c->mouse.x = x, c->mouse.y = y, c->mouse.tracking = 1;
+        c->mouse.px = x * gps->tile_pixel_x + gps->tile_pixel_x / 2;
+        c->mouse.py = y * gps->tile_pixel_y + gps->tile_pixel_y / 2;
+    }
+    return true;
+}
 
 bool kick(const std::string &target, const std::string &reason, std::string &done, std::string &err) {
     if (!g_running) {

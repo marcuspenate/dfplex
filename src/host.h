@@ -31,6 +31,9 @@ void on_world_unloaded();
 // `done` describes what happened.
 // kick: disconnect them (they may join again; their open menus are forgotten).
 bool kick(const std::string &target, const std::string &reason, std::string &done, std::string &err);
+// Developer: holds a player's hover position at interface tile (x, y) whatever their client
+// reports (x < 0: off again), for testing what others see of their cursor and drags.
+bool pin_mouse(const std::string &target, int x, int y, std::string &err);
 // ban: a connected player's IP address, or an IP, or a name ("name:NAME" or a bare name);
 // saved in the config file. Banning a connected player also disconnects them.
 bool ban(const std::string &target, std::string &done, std::string &err);
@@ -47,5 +50,8 @@ bool open_chat(DFHack::Plugin *plugin, std::string &err);
 
 // Dev: draw a fake participant's cursor at a map tile in every view.
 void fake_cursor(const std::string &name, int x, int y, int z);
+// Developer: logs some map layers DF drew (main viewport designation/interface...) in each
+// participant's next frame, before dfplex's own marks; players' mouse at (x, y) if given.
+void request_viewport_dump(int mouse_x = -1, int mouse_y = -1);
 
 } // namespace dfplex::host
