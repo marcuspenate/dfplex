@@ -15,6 +15,15 @@ namespace dfplex {
 
 ChatEntry::Result ChatEntry::feed(const std::set<df::interface_key> &keys, std::string &out) {
     using K = df::interface_key;
+    // take DF's typed text and consume it: DF feeds a keystroke more than once (its key and its
+    // text) with the same text still in the buffer, which typed every character twice
+    std::string typed;
+    for (uint8_t ch : enabler->last_text_input) {
+        if (!ch)
+            break;
+        typed += char(ch);
+    }
+    enabler->last_text_input[0] = 0;
     if (keys.count(K::LEAVESCREEN)) {
         open_ = false;
         return Result::Cancel;
@@ -29,10 +38,8 @@ ChatEntry::Result ChatEntry::feed(const std::set<df::interface_key> &keys, std::
             text_.pop_back();
         return Result::Typing;
     }
-    // typed text: DF's font is CP437, so printable ASCII only
-    for (uint8_t ch : enabler->last_text_input) {
-        if (!ch)
-            break;
+    // DF's font is CP437, so printable ASCII only
+    for (uint8_t ch : typed) {
         if (text_.size() >= kMaxChatLength)
             break;
         text_ += (ch >= 0x20 && ch < 0x7f) ? char(ch) : '?';

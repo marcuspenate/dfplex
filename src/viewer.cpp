@@ -229,7 +229,6 @@ public:
             if (r != ChatEntry::Result::Typing)
                 src_->send_chat(proto::CHAT_CLOSED, "");
             enabler->mouse_lbut = enabler->mouse_rbut = enabler->mouse_mbut = 0;
-            enabler->last_text_input[0] = 0;
             return;
         }
         if (!prompt_.empty()) { // our own leave prompt: Enter leaves, anything else stays

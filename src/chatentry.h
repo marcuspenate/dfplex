@@ -21,7 +21,8 @@ public:
     }
     void close() { open_ = false; }
 
-    // Takes one input event (keys + DF's text input this frame). Send: `out` holds the line.
+    // Takes one input event (keys + DF's text input, which it consumes). Send: `out` holds
+    // the line.
     Result feed(const std::set<df::interface_key> &keys, std::string &out);
     // Draws the box (with the screen that is being rendered live).
     void draw() const;
