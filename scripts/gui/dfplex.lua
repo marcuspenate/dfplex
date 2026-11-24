@@ -6,8 +6,6 @@ local gui = require('gui')
 local json = require('json')
 local widgets = require('gui.widgets')
 
-local JOIN_FILE = 'dfhack-config/dfplex-join.json'
-
 local function query()
     local ok, v = pcall(json.decode, dfhack.run_command_silent('dfplex', 'info'))
     if not ok or type(v) ~= 'table' then
@@ -16,9 +14,32 @@ local function query()
     return v
 end
 
-local function load_join()
-    local ok, v = pcall(json.decode_file, JOIN_FILE)
-    return ok and type(v) == 'table' and v or {}
+-- The join fields start from the last game joined successfully (saved by dfplex itself in
+-- dfhack-config/dfplex.json), or this machine as "player" with no password.
+local function join_defaults(state)
+    local last = state.last_join or {}
+    local function pick(v, default) return (type(v) == 'string' and v ~= '') and v or default end
+    return {
+        address=pick(last.address, 'localhost'),
+        name=pick(last.name, 'player'),
+        password=type(last.password) == 'string' and last.password or '',
+    }
+end
+
+-- An EditField that shows its text as asterisks unless reveal() says otherwise.
+PasswordField = defclass(PasswordField, widgets.EditField)
+PasswordField.ATTRS{
+    reveal=DEFAULT_NIL,
+}
+
+function PasswordField:render(dc)
+    PasswordField.super.render(self, dc)
+    if self.reveal and self.reveal() then return end
+    local body = self.text_area.frame_body
+    local n = body and math.min(#self.text, body.width) or 0
+    if n > 0 then
+        dfhack.screen.paintString({fg=COLOR_LIGHTCYAN, bg=COLOR_BLACK}, body.x1, body.y1, ('*'):rep(n))
+    end
 end
 
 local PAUSE_OPTIONS = {
@@ -36,8 +57,9 @@ DfplexWindow.ATTRS{
 }
 
 function DfplexWindow:init()
-    local saved = load_join()
     self.state = query()
+    local saved = join_defaults(self.state)
+    self.show_password = false
     self.next_refresh = 0
     local function hosting() return self.state.host.hosting end
     local function joined() return self.state.client.joined end
@@ -101,17 +123,26 @@ function DfplexWindow:init()
             text=saved.name or '',
             visible=function() return not joined() and not hosting() end,
         },
-        widgets.EditField{
+        PasswordField{
             view_id='password',
             frame={t=19, l=2},
             key='CUSTOM_W',
             label_text='Password:     ',
             on_submit=self:callback('join'),
             text=saved.password or '',
+            reveal=function() return self.show_password end,
+            visible=function() return not joined() and not hosting() end,
+        },
+        widgets.ToggleHotkeyLabel{
+            frame={t=20, l=2},
+            key='CUSTOM_S',
+            label='Show password',
+            initial_option=false,
+            on_change=function(on) self.show_password = on end,
             visible=function() return not joined() and not hosting() end,
         },
         widgets.HotkeyLabel{
-            frame={t=20, l=2},
+            frame={t=21, l=2},
             key='CUSTOM_J',
             label='Join',
             auto_width=true,
@@ -128,11 +159,11 @@ function DfplexWindow:init()
         },
 
         widgets.WrappedLabel{
-            frame={t=22, l=0, r=0},
+            frame={t=23, l=0, r=0},
             text_to_wrap='While playing: Ctrl-T to chat (/help lists commands such as /follow and ' ..
                 '/goto), Ctrl-X to mark a spot for everyone. Players leave with Esc, then Enter. ' ..
                 'Host settings (port, password, max players, rejoin time) are in ' ..
-                'dfhack-config/dfplex.json.',
+                'dfhack-config/dfplex.json, which also remembers the last game you joined.',
             text_pen=COLOR_GREY,
         },
     }
@@ -154,7 +185,7 @@ function DfplexWindow:client_status()
     local c = self.state.client
     if c.joined then return c.status or 'Joined.' end
     if self.state.host.hosting then return 'Stop hosting to join someone else\'s game.' end
-    return 'Address is HOST or HOST:PORT (default port 8765).'
+    return 'Address: a name or IP address, :PORT if not 8765.'
 end
 
 function DfplexWindow:refresh()
@@ -215,7 +246,7 @@ function DfplexWindow:join()
         dfhack.printerr('dfplex: fill in the host address and your name')
         return
     end
-    pcall(json.encode_file, {address=address, name=name, password=password}, JOIN_FILE)
+    -- dfplex saves these as the defaults once the host lets us in
     local screen = self.parent_view
     screen:dismiss()
     if password ~= '' then

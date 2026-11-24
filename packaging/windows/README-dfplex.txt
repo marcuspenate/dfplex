@@ -7,8 +7,10 @@ replacing files if asked. DFHack 53.17-r1 must already be installed (e.g. the
 DFHack app on Steam).
 
 Join a game: press Ctrl-Shift-M (the DFPlex window, from the title screen too),
-fill in the host's address, your name and the password, and choose Join.
-(Or in the DFHack console: dfplex join HOST_IP NAME PASSWORD)
+fill in the host's address (a name or an IP address), your name and the
+password, and choose Join. The window remembers the last game you joined, so
+next time Ctrl-Shift-M then J is enough. (Or in the DFHack console:
+dfplex join HOST NAME PASSWORD -- or just dfplex join for the last game.)
 
 While playing:
   Ctrl-T      chat with everyone (Enter sends, Esc cancels). /help in chat

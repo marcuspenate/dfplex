@@ -4,12 +4,23 @@
 
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 
 namespace dfplex::config {
 
 const char *path() { return "dfhack-config/dfplex.json"; }
 
 namespace {
+
+std::mutex g_file_mu; // read-modify-write of the file (the host and the client save from different threads)
+
+Json::Value join_json(const Join &j) {
+    Json::Value v(Json::objectValue);
+    v["address"] = j.address;
+    v["name"] = j.name;
+    v["password"] = j.password;
+    return v;
+}
 
 bool read_json(Json::Value &v, std::string &err) {
     std::ifstream in(path());
@@ -50,6 +61,7 @@ Config load(std::string &note) {
         v["rejoin_minutes"] = c.rejoin_minutes;
         v["pause"] = c.pause;
         v["bans"] = Json::Value(Json::arrayValue);
+        v["join"] = join_json(c.join);
         std::string err;
         write_json(v, err);
         return c;
@@ -70,10 +82,17 @@ Config load(std::string &note) {
         for (auto &b : v["bans"])
             if (b.isString() && !b.asString().empty())
                 c.bans.push_back(b.asString());
+    if (v.isMember("join") && v["join"].isObject()) {
+        auto &j = v["join"];
+        c.join.address = j.get("address", "").asString();
+        c.join.name = j.get("name", "").asString();
+        c.join.password = j.get("password", "").asString();
+    }
     return c;
 }
 
 bool save_bans(const std::vector<std::string> &bans, std::string &err) {
+    std::lock_guard<std::mutex> lk(g_file_mu);
     Json::Value v;
     if (!read_json(v, err))
         return false;
@@ -81,6 +100,15 @@ bool save_bans(const std::vector<std::string> &bans, std::string &err) {
     for (auto &b : bans)
         list.append(b);
     v["bans"] = list;
+    return write_json(v, err);
+}
+
+bool save_join(const Join &join, std::string &err) {
+    std::lock_guard<std::mutex> lk(g_file_mu);
+    Json::Value v;
+    if (!read_json(v, err))
+        return false;
+    v["join"] = join_json(join);
     return write_json(v, err);
 }
 

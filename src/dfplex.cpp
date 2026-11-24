@@ -221,15 +221,19 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
                          dfplex::config::path());
         return CR_OK;
     }
-    if (params[0] == "join" && params.size() >= 2) {
-        std::string addr = params[1], hostname = addr;
+    if (params[0] == "join") {
+        // no arguments: the last game joined successfully (dfhack-config/dfplex.json "join")
+        std::string note;
+        auto last = dfplex::config::load(note).join;
+        std::string addr = params.size() > 1 ? params[1] : last.address.empty() ? "localhost" : last.address;
+        std::string hostname = addr;
         int port = dfplex::proto::kDefaultPort;
         if (auto colon = addr.rfind(':'); colon != std::string::npos) {
             hostname = addr.substr(0, colon);
             port = atoi(addr.c_str() + colon + 1);
         }
-        std::string name = params.size() > 2 ? params[2] : "player";
-        std::string password = params.size() > 3 ? params[3] : "";
+        std::string name = params.size() > 2 ? params[2] : last.name.empty() ? "player" : last.name;
+        std::string password = params.size() > 3 ? params[3] : params.size() > 1 ? "" : last.password;
         std::string err;
         if (!dfplex::client::join(hostname, port, name, password, plugin_self, err)) {
             out.printerr("dfplex: {}\n", err);
@@ -286,6 +290,11 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
         v["host"] = h;
         v["client"] = c;
         v["map_loaded"] = Core::getInstance().isMapLoaded();
+        std::string note;
+        auto last = dfplex::config::load(note).join; // the last game joined successfully
+        v["last_join"]["address"] = last.address;
+        v["last_join"]["name"] = last.name;
+        v["last_join"]["password"] = last.password;
         Json::StreamWriterBuilder b;
         b["indentation"] = "";
         out.print("{}\n", Json::writeString(b, v));
@@ -386,8 +395,9 @@ DFhackCExport command_result plugin_init(color_ostream &out, std::vector<PluginC
         "dfplex chat [TEXT]   (Ctrl-T) chat with everyone; /help in chat lists commands\n"
         "dfplex pause [anyone|host|consensus]\n"
         "    Who may pause and resume (consensus: resumes once everyone who paused resumes).\n"
-        "dfplex join HOST[:PORT] [NAME [PASSWORD]] | dfplex leave\n"
-        "    Join a dfplex host; your DF shows and controls the host's fortress.\n"
+        "dfplex join [HOST[:PORT] [NAME [PASSWORD]]] | dfplex leave\n"
+        "    Join a dfplex host; your DF shows and controls the host's fortress. HOST is a name\n"
+        "    or an IP address. Without arguments: the last game joined successfully.\n"
         "dfplex hotseat [list|new NAME|switch NAME|next|delete NAME]\n"
         "    Local test of per-player UI states sharing the DF window.\n"
         "dfplex scan TYPE FILE        (dev) list unsafe members of a df:: struct\n"

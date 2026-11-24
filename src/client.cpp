@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "codec.h"
+#include "config.h"
 #include "frame.h"
 #include "protocol.h"
 #include "textures.h"
@@ -340,6 +341,15 @@ private:
                 set_banner("");
                 layout_resend_ = true;
                 ++session_; // the viewer starts its texture map over
+                // remember this game for the next join (gui/dfplex, plain `dfplex join`) -- once
+                // per join: reconnects after a drop are the same game
+                if (!ever_connected_) {
+                    config::Join j{host_ + (port_ == proto::kDefaultPort ? "" : ":" + std::to_string(port_)), name_,
+                                   password_};
+                    std::string err;
+                    if (!config::save_join(j, err))
+                        dfplex::log("client: could not save this game as the last joined: " + err);
+                }
                 ever_connected_ = true;
                 connected_ = true;
                 break;
