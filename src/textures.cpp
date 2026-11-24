@@ -65,24 +65,59 @@ uint64_t content_hash(int w, int h, const std::vector<uint32_t> &px) {
         mix(v);
     return x;
 }
+
+// The SDL surface behind a local texture, if it still holds a w x h RGBA32 image.
+SDL_Surface *surface_of(int64_t texpos, int w, int h) {
+    if (!enabler || texpos <= 0 || texpos >= (int64_t)enabler->textures.raws.size())
+        return nullptr;
+    auto *s = static_cast<SDL_Surface *>(enabler->textures.raws[texpos]);
+    if (!s || s->w != w || s->h != h || !s->format || s->format->BytesPerPixel != 4 || SDL_MUSTLOCK(s))
+        return nullptr;
+    return s;
+}
+
+// Drops the renderer's cached GPU copies of a texture (keys as built by renderer_2d.hpp for
+// anchored and plain tiles: white, no background, TRANSPARENT_BACKGROUND|CONVERT or CONVERT).
+void drop_cached(int64_t texpos) {
+    if (enabler && enabler->renderer) {
+        enabler->renderer->clean_cached_tile(int32_t(texpos), 1, 1, 1, 0, 0, 0, 1 | 4);
+        enabler->renderer->clean_cached_tile(int32_t(texpos), 1, 1, 1, 0, 0, 0, 4);
+    }
+}
 } // namespace
 
+Map::Owned Map::fresh(int w, int h, std::vector<uint32_t> &pixels) {
+    for (auto it = spare_.begin(); it != spare_.end(); ++it) {
+        SDL_Surface *s = surface_of(it->texpos, w, h);
+        if (!s)
+            continue;
+        Owned t = *it;
+        spare_.erase(it);
+        for (int y = 0; y < h; ++y)
+            std::memcpy(static_cast<uint8_t *>(s->pixels) + size_t(y) * s->pitch, &pixels[size_t(y) * w],
+                        size_t(w) * 4);
+        drop_cached(t.texpos);
+        return t;
+    }
+    auto handle = DFHack::Textures::createTile(pixels, w, h);
+    return {handle, DFHack::Textures::getTexposByHandle(handle)};
+}
+
 void Map::add(int64_t host_id, int w, int h, std::vector<uint32_t> &pixels) {
-    if (w <= 0 || h <= 0)
+    if (w <= 0 || h <= 0 || pixels.size() < size_t(w) * h)
         return;
     auto known = local_.find(host_id);
     if (known != local_.end()) {
         // A texture the host keeps changing (minimap, reused ids). Give each version its own
-        // local texture -- never edit one DF may have cached on the GPU -- and retire the
-        // previous version once it can no longer be on screen.
-        auto handle = DFHack::Textures::createTile(pixels, w, h);
-        long texpos = DFHack::Textures::getTexposByHandle(handle);
-        if (texpos <= 0)
+        // local texture -- never edit one DF may still draw or have cached on the GPU -- and
+        // retire the previous version; it is rewritten for a later version once off screen.
+        Owned t = fresh(w, h, pixels);
+        if (t.texpos <= 0)
             return;
         if (auto o = owned_.find(host_id); o != owned_.end())
-            retired_.push_back({o->second, known->second, 3});
-        owned_[host_id] = handle;
-        known->second = texpos;
+            retired_.push_back({o->second, 3});
+        owned_[host_id] = t;
+        known->second = t.texpos;
         ++replaced_;
         return;
     }
@@ -108,15 +143,8 @@ void Map::on_frame_applied() {
             ++it;
             continue;
         }
-        // Drop the renderer's cached GPU copies (keys as built by renderer_2d.hpp for anchored
-        // and plain tiles: white, no background, TRANSPARENT_BACKGROUND|CONVERT or CONVERT),
-        // then the texture itself. DFHack never hands a deleted slot out again, so a stale
-        // cache entry could not be shown for a different texture anyway.
-        if (enabler && enabler->renderer) {
-            enabler->renderer->clean_cached_tile(int32_t(it->texpos), 1, 1, 1, 0, 0, 0, 1 | 4);
-            enabler->renderer->clean_cached_tile(int32_t(it->texpos), 1, 1, 1, 0, 0, 0, 4);
-        }
-        DFHack::Textures::deleteHandle(it->handle);
+        drop_cached(it->tex.texpos);
+        spare_.push_back(it->tex);
         it = retired_.erase(it);
     }
 }

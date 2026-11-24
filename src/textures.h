@@ -39,8 +39,11 @@ public:
     // Registers a texture received from the host. If the host id is already mapped, the host
     // redrew or reused that texture: map it to a fresh local texture and retire the old one.
     void add(int64_t host_id, int w, int h, std::vector<uint32_t> &pixels);
-    // Call once per applied frame (inside render, while DF's renderer is idle): frees retired
-    // textures once neither of DF's two alternating buffer sets can still reference them.
+    // Call once per applied frame (inside render, while DF's renderer is idle): retired
+    // textures become reusable once neither of DF's two alternating buffer sets can still
+    // reference them. They are never deleted: DFHack's Textures::deleteHandle reads the SDL
+    // surface after freeing it, which crashes on Windows when another thread has already
+    // reused that memory (DFHack 53.17-r1).
     void on_frame_applied();
     bool has(int64_t host_id) const { return local_.count(host_id) != 0; }
 
@@ -56,11 +59,16 @@ public:
     void clear();
 
 private:
-    struct Retired { uintptr_t handle; int64_t texpos; int frames_left; };
+    struct Owned { uintptr_t handle; int64_t texpos; };
+    struct Retired { Owned tex; int frames_left; };
+    // A texture for a changing host id: a spare of the same size, rewritten, or a new one.
+    Owned fresh(int w, int h, std::vector<uint32_t> &pixels);
+
     int64_t host_base_ = 0;
     std::unordered_map<int64_t, int64_t> local_;   // host id -> local texpos
-    std::unordered_map<int64_t, uintptr_t> owned_; // changing host textures: exclusively owned handle
-    std::vector<Retired> retired_;
+    std::unordered_map<int64_t, Owned> owned_;     // changing host textures: exclusively owned
+    std::vector<Retired> retired_;                 // replaced, maybe still on screen
+    std::vector<Owned> spare_;                     // replaced and off screen: reused by fresh()
     size_t replaced_ = 0;
     std::unordered_set<int64_t> missing_, requested_;
 };
