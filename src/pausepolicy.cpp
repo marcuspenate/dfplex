@@ -65,6 +65,37 @@ bool Arbiter::on_toggle(int id, const std::string &who, bool was, std::string &n
     return want;
 }
 
+bool Arbiter::on_button(int id, const std::string &who, bool pause, bool was, std::string &notice) {
+    switch (policy_) {
+    case Policy::Anyone:
+        break;
+    case Policy::Host:
+        if (id != 0) {
+            if (pause != was)
+                notice = was ? "Only the host can resume the game." : "Only the host can pause the game.";
+            return was;
+        }
+        break;
+    case Policy::Consensus:
+        if (pause) {
+            bool joining = was && !holds_.empty() && !holds_.count(id);
+            holds_[id] = who;
+            if (joining)
+                notice = "You are holding the pause too: the game resumes once " + holders() + " have resumed.";
+            break;
+        }
+        holds_.erase(id);
+        if (!holds_.empty()) {
+            notice = "Still paused: waiting for " + holders() + " to resume.";
+            return true;
+        }
+        break;
+    }
+    if (pause && !was)
+        paused_by_ = who;
+    return pause;
+}
+
 bool Arbiter::on_external(bool paused, std::string &notice) {
     if (paused) {
         paused_by_.clear();

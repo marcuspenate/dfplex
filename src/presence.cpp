@@ -1,5 +1,7 @@
 #include "presence.h"
 
+#include "tint.h"
+
 #include "modules/Buildings.h"
 #include "modules/Screen.h"
 #include "modules/Textures.h"
@@ -14,6 +16,7 @@
 #include "df/global_objects.h"
 #include "df/graphic.h"
 #include "df/graphic_viewportst.h"
+#include "df/interface_setst.h"
 
 #include <SDL_pixels.h>
 #include <SDL_surface.h>
@@ -348,6 +351,74 @@ long finish_minimap(bool for_host_window) {
     if (for_host_window && enabler->renderer) // drop the cached GPU copy (anchored-tile key)
         enabler->renderer->clean_cached_tile(int32_t(copy), 1, 1, 1, 0, 0, 0, 1 | 4);
     return copy;
+}
+
+void mark_shared_panel(const std::string &names, bool plural) {
+    if (names.empty() || !gps || !gps->screentexpos_lower)
+        return;
+    constexpr tint::Rgb kOrange{255, 140, 0};
+    constexpr float kInterior = 0.25f, kFrame = 0.65f; // a hint of orange inside, an orange frame
+    auto &hr = gps->graphical_interface.texpos_hover_rectangle; // DF's window frame, [column][row]
+    const int w = gps->dimx, h = gps->dimy;
+    struct Frame {
+        int x1, y1, x2, y2;
+        long *lower;
+    };
+    std::vector<Frame> frames;
+    auto scan = [&](long *lower) {
+        if (!lower)
+            return;
+        for (int x = 0; x < w; ++x)
+            for (int y = 0; y < h; ++y) {
+                if (lower[x * h + y] != hr[0][0])
+                    continue;
+                int x2 = -1, y2 = -1;
+                for (int xx = x + 1; xx < w && x2 < 0; ++xx)
+                    if (lower[xx * h + y] == hr[2][0])
+                        x2 = xx;
+                for (int yy = y + 1; yy < h && y2 < 0; ++yy)
+                    if (lower[x * h + yy] == hr[0][2])
+                        y2 = yy;
+                if (x2 > 0 && y2 > 0 && lower[x2 * h + y2] == hr[2][2])
+                    frames.push_back({x, y, x2, y2, lower});
+            }
+    };
+    scan(gps->screentexpos_lower);
+    if (gps->top_in_use)
+        scan(gps->screentexpos_top_lower); // popups
+    if (frames.empty())
+        return;
+    auto area = [](const Frame &f) { return (f.x2 - f.x1) * (f.y2 - f.y1); };
+    const Frame f = *std::max_element(frames.begin(), frames.end(),
+                                      [&](const Frame &a, const Frame &b) { return area(a) < area(b); });
+    for (int x = f.x1; x <= f.x2; ++x)
+        for (int y = f.y1; y <= f.y2; ++y) {
+            long &v = f.lower[x * h + y];
+            for (int c = 0; c < 3; ++c)
+                for (int r = 0; r < 3; ++r)
+                    if (v == hr[c][r]) {
+                        v = long(tint::blend(v, kOrange, c == 1 && r == 1 ? kInterior : kFrame));
+                        c = r = 3;
+                    }
+        }
+    // "tester is here too" on the top edge, black on orange
+    std::string text = " " + names + (plural ? " are" : " is") + " here too ";
+    const int room = f.x2 - f.x1 - 3, tx = f.x1 + 2;
+    if (room < 8)
+        return;
+    if (int(text.size()) > room)
+        text.resize(size_t(room));
+    DFHack::Screen::paintString(DFHack::Screen::Pen(' ', DFHack::COLOR_BLACK, DFHack::COLOR_BLACK), tx, f.y1, text);
+    // DF's palette has no orange: set the cells' colours directly (bytes 1-3 text, 4-6 background;
+    // DFHack paints into the popup layer while one is up)
+    uint8_t *screen = gps->top_in_use ? gps->screen_top : gps->screen;
+    for (int i = 0; i < int(text.size()); ++i) {
+        uint8_t *cell = screen + size_t((tx + i) * h + f.y1) * 8;
+        cell[1] = cell[2] = cell[3] = 0;
+        cell[4] = kOrange.r;
+        cell[5] = kOrange.g;
+        cell[6] = kOrange.b;
+    }
 }
 
 long minimap_copy_texpos() {

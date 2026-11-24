@@ -4,6 +4,7 @@
 
 #include "log.h"
 
+#include "buttons.h"
 #include "codec.h"
 #include "chatentry.h"
 #include "chatscreen.h"
@@ -134,6 +135,7 @@ struct Conn {
     Steer steer;             // /follow, /goto
     std::string focus; // DF focus string of this player's view, as of their last pass
     presence::Cursor cursor; // last known map cursor (drawn in everyone else's view)
+    buttons::Spots buttons;  // where their pause/play buttons were in their last frame
     presence::Intent intent; // what they are dragging out / placing (outlined for everyone else)
     uivalid::Refs refs;     // game objects this player's stashed state refers to (by id)
     std::string last_repair; // panels closed on swap-in because their object was destroyed
@@ -757,16 +759,20 @@ void feed_input(df::viewscreen *screen, Conn &c, const proto::Input &in) {
             era.insert(df::interface_key(k));
     if (!era.empty() || in.lbut || in.rbut || in.mbut || !in.text.empty()) {
         bool was = *df::global::pause_state;
+        // the pause and play buttons say what they want (DF's pause button does nothing while
+        // the game is paused, so a toggle alone cannot tell "hold it" from "resume")
+        auto button = in.lbut ? buttons::hit(c.buttons, in.mouse_x, in.mouse_y) : buttons::Hit::None;
         g_feeding_player = true;
         screen->widgets.feed(&era);
         screen->feed(&era);
         g_feeding_player = false;
-        if (*df::global::pause_state != was) { // their pause key or the pause button
-            std::string notice;
+        std::string notice;
+        if (button != buttons::Hit::None)
+            *df::global::pause_state = g_pause.on_button(c.id, c.name, button == buttons::Hit::Pause, was, notice);
+        else if (*df::global::pause_state != was) // their pause key
             *df::global::pause_state = g_pause.on_toggle(c.id, c.name, was, notice);
-            if (!notice.empty())
-                g_board.notify(c.id, notice);
-        }
+        if (!notice.empty())
+            g_board.notify(c.id, notice);
         g_pause_seen = *df::global::pause_state;
     }
     enabler->mouse_lbut = enabler->mouse_rbut = enabler->mouse_mbut = 0;
@@ -909,6 +915,7 @@ void clear_focus_cache() {
 }
 
 presence::Cursor g_host_cursor; // the host's cursor this frame (simulation thread)
+buttons::Spots g_host_buttons;  // where the host's pause/play buttons were last drawn
 presence::Intent g_host_intent; // ... what the host is dragging out / placing
 uivalid::Refs g_host_refs;      // ... and what the host has open (conflict hints)
 
@@ -920,8 +927,15 @@ std::vector<presence::Intent> all_intents() {
     return v;
 }
 
-// "tester also has this stockpile open" for participant `self`, or "".
-std::string conflict_for(int self) {
+// Who else has an object open that participant `self` has open ("tester", "stockpile"), if anyone.
+struct Conflict {
+    std::string names, noun;
+    bool plural = false;
+    std::string text() const { // "tester also has this stockpile open", or ""
+        return names.empty() ? std::string() : names + " also " + (plural ? "have" : "has") + " this " + noun + " open";
+    }
+};
+Conflict conflict_for(int self) {
     struct Who {
         int id;
         std::string name;
@@ -946,7 +960,7 @@ std::string conflict_for(int self) {
                 }
         }
         if (!names.empty())
-            return names + " also " + (names.find(',') == std::string::npos ? "has" : "have") + " this " + o.noun + " open";
+            return {names, o.noun, names.find(',') != std::string::npos};
     }
     return {};
 }
@@ -1301,8 +1315,11 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
             presence::draw_minimap_boxes(all_cursors(), c->id);
             presence::draw_intents(all_intents(), c->id);
             presence::draw_pings(live_pings(now));
-            g_board.draw(participants(), g_pause.describe(*df::global::pause_state), conflict_for(c->id), c->id,
-                         c->typing, now);
+            const bool paused = *df::global::pause_state;
+            c->buttons = buttons::draw(g_pause.wants_pause(c->id, paused), !paused);
+            const Conflict conflict = conflict_for(c->id);
+            presence::mark_shared_panel(conflict.names, conflict.plural);
+            g_board.draw(participants(), g_pause.describe(paused), conflict.text(), c->id, c->typing, now);
             c->board_seen = g_board.revision();
             int64_t mm = presence::finish_minimap(false);
             auto f = std::make_shared<std::vector<uint8_t>>();
@@ -1370,9 +1387,12 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
             presence::draw_minimap_boxes(v, 0);
             presence::draw_intents(all_intents(), 0);
             presence::draw_pings(live_pings(Clock::now()));
+            const bool paused = *df::global::pause_state;
+            g_host_buttons = buttons::draw(g_pause.wants_pause(0, paused), !paused);
+            const Conflict conflict = conflict_for(0);
+            presence::mark_shared_panel(conflict.names, conflict.plural);
             if (!v.empty() || !conns().empty())
-                g_board.draw(participants(), g_pause.describe(*df::global::pause_state), conflict_for(0), 0,
-                             g_host_typing, Clock::now());
+                g_board.draw(participants(), g_pause.describe(paused), conflict.text(), 0, g_host_typing, Clock::now());
             presence::finish_minimap(true);
         }
     }
@@ -1406,13 +1426,16 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
                 return;
         }
         bool was = *df::global::pause_state;
+        auto button = enabler->mouse_lbut ? buttons::hit(g_host_buttons, gps->mouse_x, gps->mouse_y)
+                                          : buttons::Hit::None;
         INTERPOSE_NEXT(feed)(input);
-        if (*df::global::pause_state != was) {
-            std::string notice;
+        std::string notice;
+        if (button != buttons::Hit::None)
+            *df::global::pause_state = g_pause.on_button(0, "host", button == buttons::Hit::Pause, was, notice);
+        else if (*df::global::pause_state != was)
             *df::global::pause_state = g_pause.on_toggle(0, "host", was, notice);
-            if (!notice.empty())
-                g_board.notify(0, notice);
-        }
+        if (!notice.empty())
+            g_board.notify(0, notice);
         g_pause_seen = *df::global::pause_state;
     }
 };

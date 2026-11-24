@@ -24,6 +24,7 @@ struct Ref {
     uint8_t field;   // index into the field table
     int32_t id;      // id of the object at capture time
     const void *ptr; // the pointer value at capture time
+    bool showing = false; // its panel was on screen (DF leaves some pointers set after closing)
 };
 using Refs = std::vector<Ref>;
 
@@ -33,7 +34,7 @@ void capture(Refs &out);
 std::string repair(const Refs &refs);
 
 // The game objects a state has open for editing (stockpile settings, a work order, a trade...),
-// from its refs: two participants with the same one open are told so.
+// from its refs: two participants with the same one on screen are told so.
 struct Open {
     uint8_t kind;      // object kind (building, unit, item, squad, job, work order)
     int32_t id;

@@ -72,4 +72,9 @@ struct Ping {
 // more, and "name: here") and a dot for every ping on the minimap copy.
 void draw_pings(const std::vector<Ping> &pings);
 
+// Someone else has the same object open (a stockpile, a unit, a work order...): tints the
+// panel showing it orange and puts "`names` is here too" on its top edge. The panel is the
+// largest complete DF window frame on screen (the top bar and minimap frames are partial).
+void mark_shared_panel(const std::string &names, bool plural);
+
 } // namespace dfplex::presence

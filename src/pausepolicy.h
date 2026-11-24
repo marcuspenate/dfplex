@@ -6,7 +6,8 @@
 //   consensus  anyone pauses; the game resumes only once everyone who paused has resumed.
 //              Pausing while others hold the game paused holds it too (so a player can step
 //              away during someone else's pause). A pause by DF itself -- an announcement,
-//              an autosave -- anyone may resume.
+//              an autosave -- anyone may resume. The pause key toggles one's own hold; the
+//              pause button takes it and the play button lets go.
 //
 // The host decides after each toggle: the participant's input already flipped DF's pause flag,
 // and on_toggle() says what it must be. Pure logic (no DF access), simulation thread only.
@@ -30,6 +31,14 @@ public:
     // Participant `id` (0 = host) flipped the pause flag from `was` to `!was`. Returns the
     // pause flag to apply; `notice` gets an explanation for them when their toggle is undone.
     bool on_toggle(int id, const std::string &who, bool was, std::string &notice);
+    // Participant `id` clicked the pause button (`pause`) or the play button, with the pause
+    // flag at `was` (DF may already have applied the click). Returns the pause flag to apply.
+    bool on_button(int id, const std::string &who, bool pause, bool was, std::string &notice);
+    // Whether participant `id` wants the game paused, for their pause/play buttons: under
+    // consensus whether they hold it paused, otherwise whether it is paused.
+    bool wants_pause(int id, bool paused) const {
+        return policy_ == Policy::Consensus ? holds_.count(id) > 0 : paused;
+    }
     // The pause flag changed without anyone's input (DF paused by itself, another tool, a click
     // dfplex does not see). Returns the pause flag to apply (consensus keeps the game paused
     // while anyone holds it; `notice` then says who it is waiting for).

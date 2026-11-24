@@ -276,6 +276,12 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      host's own feed (vmethod hook on viewscreen_dwarfmodest::feed); a change dfplex did not
      see (DF pausing itself, a click handled outside feed) is checked each update -- under
      consensus a resume behind a holder's back is undone. Verified with host + 2 players.
+     Under consensus the pause key toggles one's own hold, DF's pause button takes it and the
+     play button lets go (clicks on them are recognised by where `src/buttons.cpp` last drew
+     them: DF's pause button does nothing while paused, so the flag alone cannot tell).
+     Each participant's frame redraws the two buttons (gps.graphical_interface
+     .texpos_button_small: 2/3 pause lit/dark, 4/5 play lit/dark) to show what *they* asked
+     for, and the play button in a green copy (`src/tint.cpp`) while the game runs.
    - Chat: Ctrl-T (DF's CUSTOM_CTRL_T) opens a one-line box (`src/chatentry.cpp`) -- in the
      client's viewer, or for the host a small DFHack screen over the fortress that keeps the
      game running and drawing underneath (`src/chatscreen.cpp`). The key is caught in the
@@ -317,7 +323,14 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      (stockpile settings, a zone, a work order, job details, a trade...); two participants with
      the same object open each get a HUD warning "tester also has this stockpile open". DF is
      last-write-wins; this only makes it visible. Verified with a work order's conditions open
-     on host and p3 (each warned, tester not).
+     on host and p3 (each warned, tester not). The panel itself is marked too: the largest
+     complete DF window frame on screen (gps.graphical_interface.texpos_hover_rectangle, a
+     nine-slice; the top bar and minimap frames lack corners) gets orange-tinted copies of its
+     frame and background tiles and a "tester is here too" tab on its top edge. An object
+     counts only while its panel is showing: DF leaves some pointers set after a panel closes
+     (stockpile.cur_bld stays after the stockpile panel goes), which named the host in
+     players' warnings after the host had closed it. Verified: tester and p3 with the same
+     stockpile open each see the other named on an orange panel, the host (closed) not.
    - Popups (measured 2026-11-23): DF's popup announcements live in world.status.popups and
      are drawn from there, so every participant sees them and anyone's "Okay" dismisses them
      for all -- shared on purpose. First-time help boxes (e.g. Work orders) and DF's help

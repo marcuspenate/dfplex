@@ -24,6 +24,8 @@ set(DFPLEX_SOURCES
     src/hud.cpp
     src/log.cpp
     src/pausepolicy.cpp
+    src/buttons.cpp
+    src/tint.cpp
     src/screenset.cpp
 )
 
