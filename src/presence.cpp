@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 
 using df::global::enabler;
 using df::global::gps;
@@ -58,6 +59,58 @@ long marker_texpos(int color) {
 }
 
 int32_t map_tile_px() { return gps->viewport_zoom_factor * 32 / 128; }
+
+// The copy of DF's minimap that other players' boxes and ping dots are painted on (see
+// presence.h). One texture per minimap size, kept by DFHack handle: its texpos changes when
+// DFHack re-registers textures (loading a world).
+struct MinimapCopy { int w, h; uintptr_t handle; };
+std::vector<MinimapCopy> g_mm_copies;
+SDL_Surface *g_mm_canvas = nullptr; // this frame's copy, already filled from DF's minimap
+long g_mm_canvas_texpos = 0, g_mm_source = 0;
+
+SDL_Surface *surface_at(long tp) {
+    if (!enabler || tp <= 0 || tp >= (long)enabler->textures.raws.size())
+        return nullptr;
+    auto *s = static_cast<SDL_Surface *>(enabler->textures.raws[tp]);
+    if (!s || !s->pixels || !s->format || s->format->format != SDL_PIXELFORMAT_ABGR8888)
+        return nullptr; // bytes R,G,B,A -- the format DF uses for the minimap (and RGBA32)
+    return s;
+}
+
+// This frame's minimap copy to paint on: on first use, a fresh copy of DF's minimap as it is now.
+SDL_Surface *minimap_canvas() {
+    if (g_mm_canvas)
+        return g_mm_canvas;
+    long src_tp = df::global::game->minimap.texpos;
+    SDL_Surface *src = surface_at(src_tp);
+    if (!src)
+        return nullptr;
+    auto it = std::find_if(g_mm_copies.begin(), g_mm_copies.end(),
+                           [&](const MinimapCopy &c) { return c.w == src->w && c.h == src->h; });
+    if (it == g_mm_copies.end()) {
+        std::vector<uint32_t> blank(size_t(src->w) * src->h, 0);
+        g_mm_copies.push_back({src->w, src->h, DFHack::Textures::createTile(blank, src->w, src->h)});
+        it = std::prev(g_mm_copies.end());
+    }
+    long tp = DFHack::Textures::getTexposByHandle(it->handle);
+    SDL_Surface *dst = surface_at(tp);
+    if (!dst || dst == src || dst->w != src->w || dst->h != src->h)
+        return nullptr;
+    for (int y = 0; y < src->h; ++y)
+        std::memcpy(static_cast<uint8_t *>(dst->pixels) + size_t(y) * dst->pitch,
+                    static_cast<const uint8_t *>(src->pixels) + size_t(y) * src->pitch, size_t(src->w) * 4);
+    g_mm_canvas = dst;
+    g_mm_canvas_texpos = tp;
+    g_mm_source = src_tp;
+    return dst;
+}
+
+void put_pixel(SDL_Surface *s, int x, int y, const Rgb &c) {
+    if (x < 0 || y < 0 || x >= s->w || y >= s->h)
+        return;
+    auto *p = static_cast<uint8_t *>(s->pixels) + size_t(y) * s->pitch + size_t(x) * 4;
+    p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255;
+}
 
 } // namespace
 
@@ -214,7 +267,7 @@ void draw_intents(const std::vector<Intent> &all, int self_id) {
     }
 }
 
-void draw_pings(const std::vector<Ping> &pings, bool for_host_window) {
+void draw_pings(const std::vector<Ping> &pings) {
     auto *vp = gps->main_viewport;
     int32_t t = map_tile_px();
     if (pings.empty() || !vp || t <= 0 || gps->tile_pixel_x <= 0 || gps->tile_pixel_y <= 0)
@@ -237,54 +290,35 @@ void draw_pings(const std::vector<Ping> &pings, bool for_host_window) {
                                     sx, sy, " " + p.name + ": here! ");
     }
     // minimap: a dot in the pinger's color
-    auto *game = df::global::game;
     auto *world = df::global::world;
-    long tp = game->minimap.texpos;
-    if (tp <= 0 || tp >= (long)enabler->textures.raws.size())
-        return;
-    auto *surf = static_cast<SDL_Surface *>(enabler->textures.raws[tp]);
     int mx = world->map.x_count, my = world->map.y_count;
-    if (!surf || !surf->pixels || surf->format->format != SDL_PIXELFORMAT_ABGR8888 || mx <= 0 || my <= 0)
+    SDL_Surface *surf = mx > 0 && my > 0 ? minimap_canvas() : nullptr;
+    if (!surf)
         return;
     double s = double(std::min(surf->w, surf->h)) / std::max(mx, my);
     for (auto &p : pings) {
         auto c = kPalette[size_t(p.color) % kPalette.size()];
         int cx = int(p.x * s), cy = int(p.y * s);
         for (int y = cy - 2; y <= cy + 2; ++y)
-            for (int x = cx - 2; x <= cx + 2; ++x) {
-                if (x < 0 || y < 0 || x >= surf->w || y >= surf->h)
-                    continue;
-                auto *px = static_cast<uint8_t *>(surf->pixels) + size_t(y) * surf->pitch + size_t(x) * 4;
-                px[0] = c.r; px[1] = c.g; px[2] = c.b; px[3] = 255;
-            }
+            for (int x = cx - 2; x <= cx + 2; ++x)
+                put_pixel(surf, x, y, c);
     }
-    if (for_host_window && enabler->renderer)
-        enabler->renderer->clean_cached_tile(int32_t(tp), 1, 1, 1, 0, 0, 0, 1 | 4);
 }
 
-void draw_minimap_boxes(const std::vector<Cursor> &all, int self_id, bool for_host_window) {
-    auto *game = df::global::game;
+void draw_minimap_boxes(const std::vector<Cursor> &all, int self_id) {
     auto *world = df::global::world;
-    long tp = game->minimap.texpos;
-    if (tp <= 0 || tp >= (long)enabler->textures.raws.size() || !gps->main_viewport)
-        return;
-    auto *surf = static_cast<SDL_Surface *>(enabler->textures.raws[tp]);
-    if (!surf || !surf->pixels || surf->format->format != SDL_PIXELFORMAT_ABGR8888)
-        return; // bytes R,G,B,A -- the format DF uses for the minimap
     int mx = world->map.x_count, my = world->map.y_count;
-    if (mx <= 0 || my <= 0)
+    if (mx <= 0 || my <= 0 || !gps->main_viewport)
+        return;
+    if (std::none_of(all.begin(), all.end(), [&](const Cursor &c) { return c.cam_valid && c.id != self_id; }))
+        return;
+    SDL_Surface *surf = minimap_canvas();
+    if (!surf)
         return;
     // DF draws the camera box at 1 pixel per tile on a 192x192 minimap of a 192x192 map;
     // assume a uniform scale for other map sizes.
     double s = double(std::min(surf->w, surf->h)) / std::max(mx, my);
     int vw = gps->main_viewport->dim_x, vh = gps->main_viewport->dim_y;
-    auto put = [&](int x, int y, const Rgb &c) {
-        if (x < 0 || y < 0 || x >= surf->w || y >= surf->h)
-            return;
-        auto *p = static_cast<uint8_t *>(surf->pixels) + size_t(y) * surf->pitch + size_t(x) * 4;
-        p[0] = c.r; p[1] = c.g; p[2] = c.b; p[3] = 255;
-    };
-    bool drew = false;
     for (auto &c : all) {
         if (!c.cam_valid || c.id == self_id)
             continue;
@@ -292,12 +326,39 @@ void draw_minimap_boxes(const std::vector<Cursor> &all, int self_id, bool for_ho
         int w = c.cam_w > 0 ? c.cam_w : vw, h = c.cam_h > 0 ? c.cam_h : vh; // their own view size
         int x0 = int(c.cam_x * s), y0 = int(c.cam_y * s);
         int x1 = int((c.cam_x + w) * s), y1 = int((c.cam_y + h) * s);
-        for (int x = x0; x <= x1; ++x) { put(x, y0, col); put(x, y1, col); }
-        for (int y = y0; y <= y1; ++y) { put(x0, y, col); put(x1, y, col); }
-        drew = true;
+        for (int x = x0; x <= x1; ++x) { put_pixel(surf, x, y0, col); put_pixel(surf, x, y1, col); }
+        for (int y = y0; y <= y1; ++y) { put_pixel(surf, x0, y, col); put_pixel(surf, x1, y, col); }
     }
-    if (drew && for_host_window && enabler->renderer) // drop the cached GPU copy (anchored-tile key)
-        enabler->renderer->clean_cached_tile(int32_t(tp), 1, 1, 1, 0, 0, 0, 1 | 4);
+}
+
+long finish_minimap(bool for_host_window) {
+    long df_tp = df::global::game ? df::global::game->minimap.texpos : 0;
+    if (!g_mm_canvas)
+        return df_tp;
+    long copy = g_mm_canvas_texpos, source = g_mm_source;
+    g_mm_canvas = nullptr;
+    g_mm_canvas_texpos = g_mm_source = 0;
+    // the minimap is an anchored image: every screen cell it covers names its texture
+    if (gps && gps->screentexpos_anchored && source > 0) {
+        size_t n = size_t(std::max(0, gps->dimx)) * size_t(std::max(0, gps->dimy));
+        for (size_t i = 0; i < n; ++i)
+            if (gps->screentexpos_anchored[i] == source)
+                gps->screentexpos_anchored[i] = copy;
+    }
+    if (for_host_window && enabler->renderer) // drop the cached GPU copy (anchored-tile key)
+        enabler->renderer->clean_cached_tile(int32_t(copy), 1, 1, 1, 0, 0, 0, 1 | 4);
+    return copy;
+}
+
+long minimap_copy_texpos() {
+    long tp = df::global::game ? df::global::game->minimap.texpos : 0;
+    SDL_Surface *src = surface_at(tp);
+    if (!src)
+        return 0;
+    for (auto &c : g_mm_copies)
+        if (c.w == src->w && c.h == src->h)
+            return DFHack::Textures::getTexposByHandle(c.handle);
+    return 0;
 }
 
 } // namespace dfplex::presence

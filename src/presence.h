@@ -26,10 +26,20 @@ int label_color(int color);
 // Map tile under the live mouse, using the live camera and zoom.
 Cursor current(int id, const std::string &name, int color);
 
-// Draws every other participant's camera box (in their color) into the minimap texture, the
-// way DF draws the live camera's own box. DF redraws the minimap continuously, so boxes never
-// accumulate. `for_host_window`: also make DF's renderer re-upload the texture.
-void draw_minimap_boxes(const std::vector<Cursor> &all, int self_id, bool for_host_window);
+// Minimap marks (everyone else's camera box, ping dots) are painted on a copy of DF's minimap,
+// never on DF's own texture: DF only repaints the parts of its minimap it knows changed, so
+// marks painted on it stayed there for good (ghost boxes all over the minimap). Each frame the
+// copy is made afresh from DF's current minimap, so it is never stale either.
+//
+// Draws every other participant's camera box (in their color) on this frame's minimap copy,
+// the way DF draws the live camera's own box.
+void draw_minimap_boxes(const std::vector<Cursor> &all, int self_id);
+// After drawing a frame (before capturing or showing it): if anything was painted on the
+// minimap copy, makes the screen show the copy instead of DF's minimap. Returns the texture the
+// frame now shows as the minimap. `for_host_window`: also make DF's renderer re-upload it.
+long finish_minimap(bool for_host_window);
+// The minimap copy's current texpos (0 = none): its contents differ per view.
+long minimap_copy_texpos();
 
 // Paints every cursor except participant `self_id`'s that is on the live camera's z-level and
 // inside the view.
@@ -59,7 +69,7 @@ struct Ping {
     int32_t x = 0, y = 0, z = 0;
 };
 // Paints the pings on the live camera's z-level that are in view (a marker ringed by four
-// more, and "name: here") and a dot for every ping on the minimap.
-void draw_pings(const std::vector<Ping> &pings, bool for_host_window);
+// more, and "name: here") and a dot for every ping on the minimap copy.
+void draw_pings(const std::vector<Ping> &pings);
 
 } // namespace dfplex::presence

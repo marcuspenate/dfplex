@@ -830,12 +830,13 @@ void recheck_textures(Conn &c) {
         return;
     size_t spent = 0, n = 0;
     std::vector<int64_t> changed;
+    const int64_t minimap_copy = presence::minimap_copy_texpos();
     while (spent < kBudgetBytes && n < c.recheck_order.size()) {
         if (c.recheck_pos >= c.recheck_order.size())
             c.recheck_pos = 0;
         int64_t id = c.recheck_order[c.recheck_pos++];
         ++n;
-        if (!c.ui.empty() && id == df::global::game->minimap.texpos)
+        if (!c.ui.empty() && (id == df::global::game->minimap.texpos || id == minimap_copy))
             continue; // per-view texture, sent from this player's own render pass
         auto *surf = static_cast<SDL_Surface *>(enabler->textures.raws[id]);
         spent += surf ? size_t(surf->pitch) * surf->h + 64 : 64;
@@ -1296,18 +1297,19 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
             render_next(curtick);
             dm->widgets.render(curtick);
             presence::draw_others(all_cursors(), c->id);
-            presence::draw_minimap_boxes(all_cursors(), c->id, false);
+            presence::draw_minimap_boxes(all_cursors(), c->id);
             presence::draw_intents(all_intents(), c->id);
-            presence::draw_pings(live_pings(now), false);
+            presence::draw_pings(live_pings(now));
             g_board.draw(participants(), g_pause.describe(*df::global::pause_state), conflict_for(c->id), c->id,
                          c->typing, now);
             c->board_seen = g_board.revision();
+            int64_t mm = presence::finish_minimap(false);
             auto f = std::make_shared<std::vector<uint8_t>>();
             frame::capture(*f);
             ++c->captured;
-            // the minimap texture now shows this player's camera box; send it if it changed
-            // (ahead of the frame: the writer sends queued messages before frames)
-            int64_t mm = df::global::game->minimap.texpos;
+            // the minimap (DF's, or the copy with everyone else's boxes) shows this player's
+            // camera box; send it if it changed (ahead of the frame: the writer sends queued
+            // messages before frames)
             std::string mm_msg;
             if (mm > 0) {
                 auto it = c->sent_tex.find(mm);
@@ -1364,12 +1366,13 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
                 if (!c->ui.empty())
                     v.push_back(c->cursor);
             presence::draw_others(v, 0);
-            presence::draw_minimap_boxes(v, 0, true);
+            presence::draw_minimap_boxes(v, 0);
             presence::draw_intents(all_intents(), 0);
-            presence::draw_pings(live_pings(Clock::now()), true);
+            presence::draw_pings(live_pings(Clock::now()));
             if (!v.empty() || !conns().empty())
                 g_board.draw(participants(), g_pause.describe(*df::global::pause_state), conflict_for(0), 0,
                              g_host_typing, Clock::now());
+            presence::finish_minimap(true);
         }
     }
     // DF stops the game while the live interface has its options screen open -- the host's,
@@ -1483,6 +1486,11 @@ bool start(const config::Config &cfg, DFHack::Plugin *plugin, std::string &err) 
     }
     prepare_overlay_relayout();
     g_running = true;
+    // rebuild DF's minimap: earlier dfplex builds painted other players' boxes into it
+    if (auto *game = df::global::game) {
+        game->minimap.mustmake = 1;
+        game->minimap.update = 1;
+    }
     g_server_thread = std::thread([] { g_server->listen_after_bind(); });
     return true;
 }
