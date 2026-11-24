@@ -1093,25 +1093,43 @@ for _, entry in pairs(ov.get_state().db) do
 end
 )";
 
+// DFHack's overlay plugin and the compiled relayout chunk, both set up by
+// prepare_overlay_relayout() in command context. Never look plugins up from a render pass:
+// that takes DFHack's plugin-list lock, which `unload`/`load` hold while they wait for the
+// simulation thread -- a deadlock, the game frozen for good. (DFHack never deletes its
+// Plugin objects, so the pointer stays valid across overlay reloads.)
+DFHack::Plugin *g_overlay_plugin = nullptr;
+int g_relayout_ref = LUA_NOREF; // in the Lua registry; LUA_REFNIL: could not compile
+
+// Command context (core suspended, plugin-list lock free to take).
+void prepare_overlay_relayout() {
+    auto &core = DFHack::Core::getInstance();
+    g_overlay_plugin = core.getPluginManager()->getPluginByName("overlay");
+    lua_State *L = core.getLuaState();
+    DFHack::Lua::StackUnwinder top(L);
+    // the overlay's Lua module: its first require looks the plugin up too
+    if (luaL_loadstring(L, "require('plugins.overlay')") == LUA_OK)
+        DFHack::Lua::SafeCall(core.getConsole(), L, 0, 0);
+    else
+        lua_pop(L, 1);
+    if (g_relayout_ref != LUA_NOREF)
+        return;
+    if (luaL_loadstring(L, kRelayoutLua) != LUA_OK) {
+        log_event(std::string("overlay relayout: ") + lua_tostring(L, -1));
+        g_relayout_ref = LUA_REFNIL;
+        return;
+    }
+    g_relayout_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+}
+
 void relayout_overlays() {
-    auto *plug = DFHack::Core::getInstance().getPluginManager()->getPluginByName("overlay");
-    if (!plug || !plug->is_enabled())
+    if (!g_overlay_plugin || !g_overlay_plugin->is_enabled() || g_relayout_ref == LUA_NOREF ||
+        g_relayout_ref == LUA_REFNIL)
         return;
     auto &core = DFHack::Core::getInstance();
     lua_State *L = core.getLuaState();
-    static int fn_ref = LUA_NOREF; // the compiled chunk, kept in the Lua registry
     DFHack::Lua::StackUnwinder top(L);
-    if (fn_ref == LUA_NOREF) {
-        if (luaL_loadstring(L, kRelayoutLua) != LUA_OK) {
-            log_event(std::string("overlay relayout: ") + lua_tostring(L, -1));
-            fn_ref = LUA_REFNIL;
-            return;
-        }
-        fn_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    }
-    if (fn_ref == LUA_REFNIL)
-        return;
-    lua_rawgeti(L, LUA_REGISTRYINDEX, fn_ref);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, g_relayout_ref);
     DFHack::Lua::SafeCall(core.getConsole(), L, 0, 0);
 }
 
@@ -1463,6 +1481,7 @@ bool start(const config::Config &cfg, DFHack::Plugin *plugin, std::string &err) 
         std::lock_guard<std::mutex> lk(g_mu);
         g_bans = cfg.bans;
     }
+    prepare_overlay_relayout();
     g_running = true;
     g_server_thread = std::thread([] { g_server->listen_after_bind(); });
     return true;
