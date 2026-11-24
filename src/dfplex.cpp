@@ -159,7 +159,24 @@ command_result hotseat(color_ostream &out, const std::vector<std::string> &p) {
     return CR_WRONG_USAGE;
 }
 
+// Ctrl-Shift-M opens the in-game window anywhere (title screen, fortress, while joined).
+// Not from plugin_init: at DF startup DFHack loads plugins before it creates its hotkey
+// manager, and getHotkeyManager() then returns an uninitialised pointer (null on Linux by
+// luck, garbage on Windows: a crash at startup). State-change events and commands only ever
+// arrive once DFHack is fully up.
+void ensure_hotkey() {
+    static bool bound = false;
+    if (bound)
+        return;
+    if (auto *hk = Core::getInstance().getHotkeyManager()) {
+        hk->removeKeybind("Ctrl-Shift-M", true, "gui/dfplex");
+        hk->addKeybind("Ctrl-Shift-M", "gui/dfplex");
+        bound = true;
+    }
+}
+
 command_result do_command(color_ostream &out, std::vector<std::string> &params) {
+    ensure_hotkey();
     if (params.empty() || params[0] == "status") {
         out.print("dfplex: {}\n", is_enabled ? "enabled" : "disabled");
         out.print("  gps dim: {} x {} tiles\n", gps->dimx, gps->dimy);
@@ -354,11 +371,6 @@ command_result do_command(color_ostream &out, std::vector<std::string> &params) 
 } // namespace
 
 DFhackCExport command_result plugin_init(color_ostream &out, std::vector<PluginCommand> &commands) {
-    // the in-game window, anywhere (title screen, fortress, while joined)
-    if (auto *hk = Core::getInstance().getHotkeyManager()) {
-        hk->removeKeybind("Ctrl-Shift-M", true, "gui/dfplex");
-        hk->addKeybind("Ctrl-Shift-M", "gui/dfplex");
-    }
     commands.push_back(PluginCommand(
         // guard: hotkeys anywhere -- DFHack's default allows plugin hotkeys only with a fort or
         // adventure loaded, which a client joined from the title screen never has, so the
@@ -405,6 +417,8 @@ DFhackCExport command_result plugin_enable(color_ostream &out, bool enable) {
 }
 
 DFhackCExport command_result plugin_onstatechange(color_ostream &out, state_change_event event) {
+    if (event != SC_BEGIN_UNLOAD)
+        ensure_hotkey(); // SC_CORE_INITIALIZED at startup; any later event after a hot load
     if (event == SC_WORLD_UNLOADED) {
         dfplex::host::on_world_unloaded();
         // Stashed states may reference objects of the world that just went away. DF's
