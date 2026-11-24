@@ -7,6 +7,7 @@
 #include "Core.h"
 #include "DataDefs.h"
 #include "modules/Gui.h"
+#include "modules/Textures.h"
 #include "modules/World.h"
 
 #include "df/build_req_choicest.h"
@@ -19,10 +20,15 @@
 #include "df/d_init_flags1.h"
 #include "df/global_objects.h"
 #include "df/interfacest.h"
+#include "df/enabler.h"
 #include "df/main_interface.h"
+#include "df/minimapst.h"
 #include "df/plotinfost.h"
 #include "df/viewscreen_dwarfmodest.h"
 #include "df/widget_container.h"
+
+#include <SDL_pixels.h>
+#include <SDL_surface.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -30,6 +36,7 @@
 #include <fstream>
 #include <memory>
 #include <new>
+#include <type_traits>
 
 using df::global::game;
 using df::global::gview;
@@ -72,6 +79,94 @@ void destroy_buildreq(df::buildreq *b) {
     b->errors.clear();
     b->warnings.clear();
     b->~buildreq();
+}
+
+// ---- per-state minimaps ----
+// DF keeps one minimap and redraws its texture (with the camera box) in place whenever the
+// live view renders it, so each state gets its own copy of game->minimap pointing at a
+// texture of its own. DFHack 53.17 cannot delete textures safely (Textures::deleteHandle
+// frees surfaces still in use), so a destroyed state's texture is kept for the next one.
+
+constexpr size_t kMmSize = sizeof(df::minimapst);
+static_assert(std::is_trivially_copyable_v<df::minimapst>);
+
+struct MmTexture { int w, h; uintptr_t handle; };
+std::vector<MmTexture> g_mm_spare;
+uintptr_t g_live_mm_tex = 0; // texture of the live minimap; 0 = DF's own
+
+uint8_t *live_mm() { return reinterpret_cast<uint8_t *>(&game->minimap); }
+
+// The RGBA surface DF would draw a minimap into at texpos `tp`, or null.
+SDL_Surface *mm_surface(int64_t tp) {
+    auto *en = df::global::enabler;
+    if (!en || tp <= 0 || tp >= int64_t(en->textures.raws.size()))
+        return nullptr;
+    auto *s = static_cast<SDL_Surface *>(en->textures.raws[tp]);
+    if (!s || !s->pixels || !s->format || s->format->format != SDL_PIXELFORMAT_ABGR8888 || SDL_MUSTLOCK(s))
+        return nullptr;
+    return s;
+}
+
+// The texpos of one of our minimap textures now (DFHack re-registers its textures on world
+// load, which changes their ids), or -1.
+int64_t mm_texpos(uintptr_t handle) {
+    int64_t tp = handle ? DFHack::Textures::getTexposByHandle(handle) : -1;
+    return mm_surface(tp) ? tp : -1;
+}
+
+void release_mm_texture(uintptr_t handle) {
+    int64_t tp = mm_texpos(handle);
+    if (auto *s = mm_surface(tp))
+        g_mm_spare.push_back({s->w, s->h, handle});
+}
+
+uintptr_t take_mm_texture(int w, int h) {
+    for (auto it = g_mm_spare.begin(); it != g_mm_spare.end(); ++it) {
+        if (it->w == w && it->h == h && mm_texpos(it->handle) > 0) {
+            uintptr_t handle = it->handle;
+            g_mm_spare.erase(it);
+            return handle;
+        }
+    }
+    std::vector<uint32_t> blank(size_t(w) * size_t(h), 0);
+    return DFHack::Textures::createTile(blank, w, h);
+}
+
+// A minimap of its own for a new state: the live one's contents to start from, rebuilt into
+// its own texture (the same size as DF's) the first time it renders.
+void make_minimap(State &out) {
+    auto *src = mm_surface(game->minimap.texpos);
+    if (!src)
+        return; // shares the live one
+    uintptr_t handle = take_mm_texture(src->w, src->h);
+    int64_t tp = mm_texpos(handle);
+    if (tp <= 0)
+        return;
+    out.mm.assign(live_mm(), live_mm() + kMmSize);
+    auto *m = reinterpret_cast<df::minimapst *>(out.mm.data());
+    m->texpos = int32_t(tp);
+    m->mustmake = 1;
+    m->update = 1;
+    out.mm_tex = handle;
+}
+
+// Exchanges the live minimap with a stashed state's (if it has its own).
+void exchange_minimap(State &stashed) {
+    if (stashed.mm.size() != kMmSize)
+        return;
+    std::swap_ranges(live_mm(), live_mm() + kMmSize, stashed.mm.data());
+    std::swap(g_live_mm_tex, stashed.mm_tex);
+    if (!g_live_mm_tex)
+        return; // DF's own
+    if (int64_t tp = mm_texpos(g_live_mm_tex); tp > 0) {
+        game->minimap.texpos = int32_t(tp);
+        return;
+    }
+    // its texture is gone: put the live one back, and share it from now on
+    std::swap_ranges(live_mm(), live_mm() + kMmSize, stashed.mm.data());
+    std::swap(g_live_mm_tex, stashed.mm_tex);
+    stashed.mm.clear();
+    stashed.mm_tex = 0;
 }
 
 // Defaults DF applies after constructing main_interface at startup. Measured with
@@ -121,7 +216,8 @@ ViewGlobals read_view() {
 }
 
 void write_view(const ViewGlobals &v) {
-    bool other_level = *df::global::window_z != v.window_z;
+    // (the live minimap is already this view's own, or shared)
+    bool other_level = game->minimap.printed_z != v.window_z;
     *df::global::window_x = v.window_x;
     *df::global::window_y = v.window_y;
     *df::global::window_z = v.window_z;
@@ -132,8 +228,8 @@ void write_view(const ViewGlobals &v) {
     plotinfo->follow_item = v.follow_item;
     if (auto *d = df::global::d_init)
         d->display.flags.set(df::d_init_flags1::SHOW_RAMP_ARROWS, v.ramp_arrows);
-    // the minimap is drawn from the camera: redraw it (camera box), and rebuild it only for a
-    // different z-level -- `mustmake` also makes DF redraw the whole screen (it sets
+    // the minimap is drawn from the camera: redraw it (camera box), and rebuild it only when it
+    // shows another z-level -- `mustmake` also makes DF redraw the whole screen (it sets
     // gps->force_full_display_count), which done on every swap meant full redraws every frame
     game->minimap.update = true;
     if (other_level)
@@ -243,6 +339,7 @@ bool create(State &out, std::string &err) {
         if (ok)
             out.br = std::move(br_fresh);
     }
+    make_minimap(out);
     out.view = read_view();
     out.view.cur_textbox = nullptr;
     out.view.follow_unit = out.view.follow_item = -1;
@@ -259,6 +356,7 @@ void exchange(State &stashed) {
         auto *y = static_cast<uint8_t *>(stashed.br.get());
         std::swap_ranges(x, x + kBrSize, y);
     }
+    exchange_minimap(stashed);
 
     ViewGlobals mine = read_view();
     write_view(stashed.view);
@@ -280,10 +378,23 @@ bool destroy(State &stashed, std::string &err) {
         destroy_buildreq(live_br());
         std::memcpy(static_cast<void *>(live_br()), stashed.br.get(), kBrSize);
     }
+    if (stashed.mm.size() == kMmSize) { // the resident's minimap back; keep this one's texture
+        release_mm_texture(g_live_mm_tex);
+        std::memcpy(live_mm(), stashed.mm.data(), kMmSize);
+        g_live_mm_tex = stashed.mm_tex;
+    }
     write_view(stashed.view);
     stashed.mi.reset();
     stashed.br.reset();
+    stashed.mm.clear();
+    stashed.mm_tex = 0;
     return true;
+}
+
+int64_t minimap_texpos(const State &s) {
+    if (s.mm.size() != kMmSize)
+        return -1;
+    return reinterpret_cast<const df::minimapst *>(s.mm.data())->texpos;
 }
 
 bool probe_fresh(DFHack::color_ostream &out, const std::string &diff_file, std::string &err) {

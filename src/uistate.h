@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace DFHack { class color_ostream; }
 namespace df { struct widget_textbox; }
@@ -40,10 +41,19 @@ struct State {
     // a global outside main_interface that two players placing buildings would otherwise share.
     // Empty if it could not be built (then that player shares the host's).
     std::unique_ptr<void, Free> br;
+    // game->minimap (what DF's minimap shows: its contents, its z-level and the camera box DF
+    // draws into its texture), drawn into a texture of this state's own: rendering one
+    // player's view then never redraws another's minimap. Plain bytes. Empty if no texture
+    // could be made (then that player shares the host's).
+    std::vector<uint8_t> mm;
+    uintptr_t mm_tex = 0; // DFHack handle of the texture `mm` draws into (0: DF's own)
     ViewGlobals view;
 
     bool empty() const { return !mi; }
 };
+
+// The texture id a stashed state's minimap draws into, or -1 if it shares the live one.
+int64_t minimap_texpos(const State &s);
 
 // Preconditions shared by all operations below: fortress mode, map loaded, DF's
 // fortress viewscreen on top (no pushed screens), core suspended (call from a command or

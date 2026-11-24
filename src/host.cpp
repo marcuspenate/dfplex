@@ -831,12 +831,13 @@ void recheck_textures(Conn &c) {
     size_t spent = 0, n = 0;
     std::vector<int64_t> changed;
     const int64_t minimap_copy = presence::minimap_copy_texpos();
+    const int64_t own_minimap = uistate::minimap_texpos(c.ui);
     while (spent < kBudgetBytes && n < c.recheck_order.size()) {
         if (c.recheck_pos >= c.recheck_order.size())
             c.recheck_pos = 0;
         int64_t id = c.recheck_order[c.recheck_pos++];
         ++n;
-        if (!c.ui.empty() && (id == df::global::game->minimap.texpos || id == minimap_copy))
+        if (!c.ui.empty() && (id == df::global::game->minimap.texpos || id == minimap_copy || id == own_minimap))
             continue; // per-view texture, sent from this player's own render pass
         auto *surf = static_cast<SDL_Surface *>(enabler->textures.raws[id]);
         spent += surf ? size_t(surf->pitch) * surf->h + 64 : 64;
