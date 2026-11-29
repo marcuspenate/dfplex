@@ -167,7 +167,8 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      window -- SDL resize + synthetic SDL_WINDOWEVENT_RESIZED, the only event DF reacts to --
      and sets the zoom the way DF does) and restores its own on leave; mismatched interface
      scale is explained instead. 19 join/leave cycles with resizing, clean.
-   - `dfhack-config/dfplex.json`: port, bind, password, max_players; hello carries a password
+   - `dfhack-config/dfplex.json`: port, bind, password, max_players, host_name (the name
+     players see for the host; reserved for joining, as is "host"); hello carries a password
      (protocol v2); wrong/missing password and full server are refused with a reason.
    - presence: every participant's cursor drawn as a colored marker + name on everyone else's
      map (and in the host's window).

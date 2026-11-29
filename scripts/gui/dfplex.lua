@@ -176,7 +176,7 @@ function DfplexWindow:host_status()
         if self.state.client.joined then return 'You are playing in someone else\'s game.' end
         return 'Not hosting.'
     end
-    local s = ('Hosting on port %d, %s, up to %d players.'):format(h.port or 0,
+    local s = ('Hosting as %s on port %d, %s, up to %d players.'):format(h.name or 'host', h.port or 0,
         h.password_set and 'password set' or 'NO password', h.max_players or 0)
     return s
 end

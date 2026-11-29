@@ -1851,6 +1851,7 @@ void info(Json::Value &v) {
     v["port"] = g_port;
     v["password_set"] = !g_password.empty();
     v["max_players"] = g_max_players;
+    v["name"] = g_host_name;
     v["pause"] = pausepolicy::name(g_pause.policy());
     Json::Value players(Json::arrayValue);
     for (auto &c : conns()) {
