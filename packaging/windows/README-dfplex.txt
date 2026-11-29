@@ -22,6 +22,13 @@ While playing:
 The bottom right shows who is playing, whether and why the game is paused,
 and chat. Other players' cursors, views (on the minimap), the areas they are
 selecting and the buildings they are placing show in their colors.
+A menu turns orange, with "NAME is here too" on its top edge, when another
+player has the same thing open (DF keeps whoever changes it last).
+
+Pausing: the pause and play buttons show what YOU asked for; play is green
+while the game runs. If the host uses the "consensus" pause rule, the game
+resumes only once everyone who paused has pressed play again -- pause while
+someone else has paused and you hold it too, so you can step away.
 
 If your connection drops, dfplex reconnects by itself and you get your open
 menus and view back. Leaving and joining again under the same name within a
