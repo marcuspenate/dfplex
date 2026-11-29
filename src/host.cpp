@@ -1375,7 +1375,6 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
             dm->widgets.render(curtick);
             if (g_dump_viewport > 0 && g_dumped_viewports.insert(c->id).second)
                 dump_viewport(who(*c));
-            presence::capture_drag_box(c->intent);
             presence::draw_others(all_cursors(), c->id);
             presence::draw_minimap_boxes(all_cursors(), c->id);
             presence::draw_intents(all_intents(), c->id);
@@ -1443,8 +1442,6 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
             g_in_pass = false;
         }
         INTERPOSE_NEXT(render)(curtick);
-        if (passes)
-            presence::capture_drag_box(g_host_intent);
         if (passes && g_dump_viewport > 0) {
             if (g_dumped_viewports.insert(0).second) {
                 dump_viewport("host");

@@ -59,15 +59,11 @@ struct Intent {
 };
 // From the live state (call with the participant's state live, after current()).
 Intent current_intent(const Cursor &cur);
-// After DF has drawn a participant's own frame (their state live): remembers the tiles DF drew
-// for the rectangle they are dragging (a nine-slice it picks by tool: dig, chop, stockpile...),
-// so everyone else's view can show it the same way.
-void capture_drag_box(const Intent &mine);
-// Draws everyone else's intent where it crosses the live view, labelled: a rectangle being
-// dragged out with DF's own selection box tiles (as captured from their frame), anything else
-// (a building being placed, or before their box was seen) outlined in their colour.
+// Draws everyone else's intent where it crosses the live view, labelled: DF's own selection box
+// (the rectangle cursor it draws while you drag one out), recoloured in their colour, over the
+// rectangle they are dragging out or the footprint of the building they are placing.
 void draw_intents(const std::vector<Intent> &all, int self_id);
-// Developer: one line per intent (who, rectangle, whether their selection box tiles are known).
+// Developer: one line per intent (who, what, rectangle).
 std::string describe_intents(const std::vector<Intent> &all);
 
 // "Look here": a map tile someone marked (Ctrl-X), shown to everyone for a few seconds.

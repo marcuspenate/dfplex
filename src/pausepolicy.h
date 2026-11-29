@@ -34,10 +34,13 @@ public:
     // Participant `id` clicked the pause button (`pause`) or the play button, with the pause
     // flag at `was` (DF may already have applied the click). Returns the pause flag to apply.
     bool on_button(int id, const std::string &who, bool pause, bool was, std::string &notice);
-    // Whether participant `id` wants the game paused, for their pause/play buttons: under
-    // consensus whether they hold it paused, otherwise whether it is paused.
+    // Whether participant `id`'s pause/play buttons show paused: under consensus whether they
+    // hold it paused -- or, while it is paused with nobody holding it (DF paused by itself, a
+    // world just loaded), paused for everyone; otherwise whether it is paused.
     bool wants_pause(int id, bool paused) const {
-        return policy_ == Policy::Consensus ? holds_.count(id) > 0 : paused;
+        if (policy_ != Policy::Consensus)
+            return paused;
+        return holds_.count(id) > 0 || (paused && holds_.empty());
     }
     // The pause flag changed without anyone's input (DF paused by itself, another tool, a click
     // dfplex does not see). Returns the pause flag to apply (consensus keeps the game paused

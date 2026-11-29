@@ -17,6 +17,8 @@
 #include "df/graphic.h"
 #include "df/graphic_viewportst.h"
 #include "df/interface_setst.h"
+#include "df/texture_handlerst.h"
+#include "df/tile_pagest.h"
 
 #include <SDL_pixels.h>
 #include <SDL_surface.h>
@@ -234,37 +236,53 @@ Intent current_intent(const Cursor &cur) {
 }
 
 namespace {
-// DF's selection box pieces per participant, [column * 3 + row] (0 = not seen yet)
-std::map<int, std::array<int32_t, 9>> g_drag_boxes;
 
-int box_piece(int x, int y, const Intent &in) {
-    int col = x == in.x1 ? 0 : x == in.x2 ? 2 : 1, row = y == in.y1 ? 0 : y == in.y2 ? 2 : 1;
-    return col * 3 + row;
+// DF's rectangle cursor -- the box it draws while you drag out a designation, a stockpile, a
+// zone... -- is tile page CURSORS, rows 1-3 (RECTANGLE_CURSOR_* in vanilla_interface's
+// graphics_interface.txt; the rows below are the same box for walls, water and failures). Pieces
+// by [row][column] within those rows:
+//   N_W  N    N_E  N_S_W   N_S    N_S_E
+//   W    in   E    N_W_E   S_W_E
+//   S_W  S    S_E  W_E     N_S_W_E
+const df::tile_pagest *cursor_page() {
+    if (!df::global::texture)
+        return nullptr;
+    for (auto *p : df::global::texture->page)
+        if (p && p->token == "CURSORS" && p->page_dim_x >= 6 && p->texpos.size() >= size_t(4 * p->page_dim_x))
+            return p;
+    return nullptr;
 }
+
+// Which rectangle cursor piece (row * 6 + column above) DF draws at map tile (x, y) of the
+// intent's rectangle: by which of its sides are the rectangle's edges, with DF's own pieces for
+// a rectangle one tile wide or tall.
+int rect_piece(int x, int y, const Intent &in) {
+    const bool n = y == in.y1, s = y == in.y2, w = x == in.x1, e = x == in.x2;
+    int row, col;
+    if (n && s) { // one tile tall
+        row = w && e ? 2 : 0;
+        col = w && e ? 4 : w ? 3 : e ? 5 : 4;
+    } else if (w && e) { // one tile wide
+        row = n || s ? 1 : 2;
+        col = s ? 4 : 3;
+    } else {
+        row = n ? 0 : s ? 2 : 1;
+        col = w ? 0 : e ? 2 : 1;
+    }
+    return row * 6 + col;
+}
+
+// How strongly everyone else's rectangles take their owner's colour.
+constexpr float kRectTint = 0.85f;
+
 } // namespace
-
-void capture_drag_box(const Intent &mine) {
-    auto *vp = gps->main_viewport;
-    if (!mine.drag || !vp || !vp->screentexpos_interface)
-        return;
-    // a 3x3 box or larger has every piece (DF draws thin ones with other tiles)
-    if (mine.x2 - mine.x1 < 2 || mine.y2 - mine.y1 < 2)
-        return;
-    const int32_t wx = *df::global::window_x, wy = *df::global::window_y, wz = *df::global::window_z;
-    if (wz < mine.z1 || wz > mine.z2)
-        return;
-    auto &box = g_drag_boxes[mine.id];
-    for (int x = std::max(mine.x1, wx); x <= std::min(mine.x2, wx + vp->dim_x - 1); ++x)
-        for (int y = std::max(mine.y1, wy); y <= std::min(mine.y2, wy + vp->dim_y - 1); ++y)
-            if (int32_t v = vp->screentexpos_interface[(x - wx) * vp->dim_y + (y - wy)])
-                box[size_t(box_piece(x, y, mine))] = v;
-}
 
 void draw_intents(const std::vector<Intent> &all, int self_id) {
     auto *vp = gps->main_viewport;
     int32_t t = map_tile_px();
-    if (!vp || t <= 0 || gps->tile_pixel_x <= 0 || gps->tile_pixel_y <= 0)
+    if (!vp || !vp->screentexpos_interface || t <= 0 || gps->tile_pixel_x <= 0 || gps->tile_pixel_y <= 0)
         return;
+    const df::tile_pagest *page = cursor_page();
     const int32_t wx = *df::global::window_x, wy = *df::global::window_y, wz = *df::global::window_z;
     for (auto &in : all) {
         if (!in.valid || in.id == self_id || wz < in.z1 || wz > in.z2)
@@ -274,16 +292,20 @@ void draw_intents(const std::vector<Intent> &all, int self_id) {
         int y1 = std::max(in.y1 - wy, 0), y2 = std::min(in.y2 - wy, vp->dim_y - 1);
         if (x1 > x2 || y1 > y2)
             continue;
-        const std::array<int32_t, 9> *box = nullptr;
-        if (auto it = g_drag_boxes.find(in.id); in.drag && it != g_drag_boxes.end() &&
-                                                std::none_of(it->second.begin(), it->second.end(),
-                                                             [](int32_t v) { return v == 0; }))
-            box = &it->second;
-        if (box) { // DF's own selection box, as they see it
+        if (page) { // DF's own selection box, in their colour
+            const Rgb c = kPalette[size_t(in.color) % kPalette.size()];
+            std::array<int32_t, 18> tiles{}; // by rect_piece, recoloured when first needed
             for (int x = x1; x <= x2; ++x)
-                for (int y = y1; y <= y2; ++y)
-                    vp->screentexpos_interface[x * vp->dim_y + y] = (*box)[size_t(box_piece(x + wx, y + wy, in))];
-        } else { // an outline in their colour
+                for (int y = y1; y <= y2; ++y) {
+                    const int piece = rect_piece(x + wx, y + wy, in);
+                    auto &tile = tiles[size_t(piece)];
+                    if (!tile)
+                        tile = int32_t(tint::colorize(
+                            page->texpos[size_t((1 + piece / 6) * page->page_dim_x + piece % 6)], {c.r, c.g, c.b},
+                            kRectTint));
+                    vp->screentexpos_interface[x * vp->dim_y + y] = tile;
+                }
+        } else { // no DF graphics to borrow: an outline in their colour
             DFHack::Screen::Pen marker(char(0), int8_t(0), int8_t(0), int(marker_texpos(in.color)));
             auto put = [&](int x, int y) { DFHack::Screen::paintTile(marker, x, y, true); };
             for (int x = x1; x <= x2; ++x) {
@@ -311,18 +333,12 @@ void draw_intents(const std::vector<Intent> &all, int self_id) {
 
 std::string describe_intents(const std::vector<Intent> &all) {
     std::string s;
-    for (auto &in : all) {
-        s += " [" + in.name + (in.valid ? "" : " invalid") + (in.drag ? " drag " : " ") + std::to_string(in.x1) + "," +
-             std::to_string(in.y1) + "-" + std::to_string(in.x2) + "," + std::to_string(in.y2) + " z" +
-             std::to_string(in.z1) + " box";
-        auto it = g_drag_boxes.find(in.id);
-        if (it == g_drag_boxes.end())
-            s += " none";
-        else
-            for (auto v : it->second)
-                s += " " + std::to_string(v);
-        s += "]";
-    }
+    for (auto &in : all)
+        s += " [" + in.name + (in.valid ? "" : " invalid") + (in.drag ? " drag " : " ") + in.what + " " +
+             std::to_string(in.x1) + "," + std::to_string(in.y1) + "-" + std::to_string(in.x2) + "," +
+             std::to_string(in.y2) + " z" + std::to_string(in.z1) + "-" + std::to_string(in.z2) + "]";
+    if (!cursor_page())
+        s += " (no CURSORS tile page)";
     return s;
 }
 

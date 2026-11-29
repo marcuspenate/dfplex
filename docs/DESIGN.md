@@ -281,7 +281,9 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      them: DF's pause button does nothing while paused, so the flag alone cannot tell).
      Each participant's frame redraws the two buttons (gps.graphical_interface
      .texpos_button_small: 2/3 pause lit/dark, 4/5 play lit/dark) to show what *they* asked
-     for, and the play button in a green copy (`src/tint.cpp`) while the game runs.
+     for, and the play button in a green copy (`src/tint.cpp`) while the game runs. While
+     the game is paused with nobody holding it (DF paused by itself, a world just loaded)
+     everyone's buttons show paused.
    - Chat: Ctrl-T (DF's CUSTOM_CTRL_T) opens a one-line box (`src/chatentry.cpp`) -- in the
      client's viewer, or for the host a small DFHack screen over the fortress that keeps the
      game running and drawing underneath (`src/chatscreen.cpp`). The key is caught in the
@@ -312,22 +314,24 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      Bed placements independently of each other and of the host; kicking a player mid-
      placement tears it down cleanly. Not verified: actually placing (needs a real mouse --
      DF reads the pointer position from SDL itself, so simulated or pushed events cannot).
-   - Previews: what each participant is about to do is outlined in everyone else's view, in
+   - Previews: what each participant is about to do is shown in everyone else's view, in
      their color, labelled "name: what (WxH)": a rectangle being dragged out (selection_rect's
      start corner to their mouse tile; dig/channel/... from main_designation_selected,
      stockpile/zone/burrow painting from bottom_mode_selected) or the footprint of the
      building they are placing (their buildreq's position and DFHack's
      Buildings::getCorrectSize). Captured in each participant's pass. Verified: p3's carpenter
      workshop placement shows as a labelled 3x3 outline in the host's and tester's views.
-     A rectangle being dragged is drawn with DF's own selection box: DF draws it into the main
-     viewport's screentexpos_interface as a nine-slice it picks by tool (dig: 136215-136229
-     here, not named in df-structures), so after DF renders a participant's own frame the
-     pieces inside their rectangle are recorded (`presence::capture_drag_box`, boxes 3x3 or
-     larger) and everyone else's view paints the same pieces where the rectangle crosses it.
-     Until a participant's box has been seen (and for building placement) it stays a coloured
-     outline. Measured with `dfplex viewport-dump [X Y]` and `dfplex pin-mouse PLAYER X Y`
-     (a scripted client cannot hold a hover: its own DF re-reads the real pointer every frame).
-     Verified: tester's 7x6 dig drag shows as DF's gold box with dig marks for host and p3.
+     Both are drawn with DF's own selection box -- its rectangle cursor, tile page CURSORS
+     rows 1-3 (RECTANGLE_CURSOR_* in vanilla_interface/graphics/graphics_interface.txt: a
+     nine-slice plus pieces for boxes one tile wide or tall), recoloured in the participant's
+     colour (`tint::colorize`: their hue at the tile's brightness, 85%) -- written into the
+     main viewport's screentexpos_interface where DF draws its own. Without that tile page it
+     falls back to an outline of colour markers. Measured with `dfplex viewport-dump [X Y]`
+     and `dfplex pin-mouse PLAYER X Y` (a scripted client cannot hold a hover: its own DF
+     re-reads the real pointer every frame). Verified: tester's 8x4 and 8x1 dig drags show in
+     the host's view as DF's box in blue (an earlier version copied the pieces out of each
+     participant's own frame, so until it had seen a big enough box of theirs it showed the
+     marker outline).
    - Conflict hints: uivalid's refs say which game objects each participant has open
      (stockpile settings, a zone, a work order, job details, a trade...); two participants with
      the same object open each get a HUD warning "tester also has this stockpile open". DF is

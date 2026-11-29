@@ -15,5 +15,8 @@ struct Rgb {
 // `texpos` with every pixel blended toward `to` by `amount` (0..1), alpha kept -- or
 // `texpos` itself if it cannot be read.
 int64_t blend(int64_t texpos, Rgb to, float amount);
+// `texpos` recoloured in `to`'s hue -- each pixel's brightness kept, so the tile still reads as
+// itself -- blended in by `amount` (0..1), alpha kept; or `texpos` itself if it cannot be read.
+int64_t colorize(int64_t texpos, Rgb to, float amount);
 
 } // namespace dfplex::tint
