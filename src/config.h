@@ -1,7 +1,7 @@
 #pragma once
 // Settings: dfhack-config/dfplex.json (created with defaults on first use).
 //   { "port": 8765, "bind": "0.0.0.0", "password": "", "max_players": 8,
-//     "rejoin_minutes": 10, "pause": "anyone", "bans": [],
+//     "rejoin_minutes": 10, "pause": "anyone", "bans": [], "host_name": "host",
 //     "join": { "address": "", "name": "", "password": "" } }
 // An empty password lets anyone who can reach the port join -- set one before hosting on a
 // network you do not control.
@@ -11,6 +11,8 @@
 //                   the game resumes once everyone who paused has resumed; pausing while
 //                   others hold it paused holds it too)
 //   bans            refused players: IP addresses, or "name:NAME" (managed with dfplex ban)
+//   host_name       the host's name as everyone sees it (cursor, chat, pause notices, the
+//                   player list); players cannot join under it (nor as "host")
 //   join            the last game this DF joined successfully (saved on each successful join;
 //                   the defaults of gui/dfplex and of a plain `dfplex join`): address is
 //                   HOST or HOST:PORT, HOST a name or an IP address
@@ -32,6 +34,7 @@ struct Config {
     int rejoin_minutes = 10;
     std::string pause = "anyone";
     std::vector<std::string> bans;
+    std::string host_name = "host";
     Join join;
 };
 

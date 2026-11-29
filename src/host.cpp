@@ -197,6 +197,7 @@ std::atomic<bool> g_running{false};
 std::string g_bind;
 int g_port = 0;
 std::string g_password;
+std::string g_host_name = "host"; // config host_name, as players see the host
 int g_max_players = 8;
 
 std::vector<std::shared_ptr<Conn>> conns() {
@@ -379,8 +380,8 @@ void handle(const httplib::Request &req, httplib::ws::WebSocket &ws) {
     c->addr = addr;
     c->ip = req.remote_addr;
     c->zoom = std::clamp((zoom + 16) / 32 * 32, kMinZoom, kMaxZoom); // start at their own zoom
-    if (c->key == "host")
-        return refuse("the name 'host' is reserved; join with another name");
+    if (c->key == "host" || c->key == lower(g_host_name))
+        return refuse("the name '" + c->name + "' is the host's; join with another name");
     std::string resumed; // how this player's place was kept, for the log
     {
         std::lock_guard<std::mutex> lk(g_mu);
@@ -949,7 +950,7 @@ Conflict conflict_for(int self) {
         std::string name;
         const uivalid::Refs *refs;
     };
-    std::vector<Who> all{{0, "host", &g_host_refs}};
+    std::vector<Who> all{{0, g_host_name, &g_host_refs}};
     for (auto &c : conns())
         if (!c->ui.empty())
             all.push_back({c->id, c->name, &c->refs});
@@ -1433,7 +1434,7 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
         bool passes = !g_in_pass && g_running;
         if (passes) {
             g_in_pass = true;
-            g_host_cursor = presence::current(0, "host", 0);
+            g_host_cursor = presence::current(0, g_host_name, 0);
             g_host_intent = presence::current_intent(g_host_cursor);
             uivalid::capture(g_host_refs);
             // INTERPOSE_NEXT continues down the chain (DFHack's overlay, then DF), so each
@@ -1489,7 +1490,7 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
             return;
         }
         if (input->count(df::interface_key::CUSTOM_CTRL_X)) { // Ctrl-X: mark a spot
-            make_ping(0, "host", presence::current(0, "host", 0));
+            make_ping(0, g_host_name, presence::current(0, g_host_name, 0));
             return;
         }
         if (input->count(df::interface_key::CUSTOM_CTRL_T)) { // Ctrl-T: the host's chat box
@@ -1503,9 +1504,9 @@ struct dwarfmode_hook : df::viewscreen_dwarfmodest {
         INTERPOSE_NEXT(feed)(input);
         std::string notice;
         if (button != buttons::Hit::None)
-            *df::global::pause_state = g_pause.on_button(0, "host", button == buttons::Hit::Pause, was, notice);
+            *df::global::pause_state = g_pause.on_button(0, g_host_name, button == buttons::Hit::Pause, was, notice);
         else if (*df::global::pause_state != was)
-            *df::global::pause_state = g_pause.on_toggle(0, "host", was, notice);
+            *df::global::pause_state = g_pause.on_toggle(0, g_host_name, was, notice);
         if (!notice.empty())
             g_board.notify(0, notice);
         g_pause_seen = *df::global::pause_state;
@@ -1517,7 +1518,7 @@ IMPLEMENT_VMETHOD_INTERPOSE_PRIO(dwarfmode_hook, feed, 200);
 IMPLEMENT_VMETHOD_INTERPOSE_PRIO(dwarfmode_hook, logic, 200);
 
 std::vector<hud::Participant> participants() {
-    std::vector<hud::Participant> v{{0, "host", 0}};
+    std::vector<hud::Participant> v{{0, g_host_name, 0}};
     for (auto &c : conns())
         if (!c->ui.empty())
             v.push_back({c->id, c->name, c->id});
@@ -1572,6 +1573,9 @@ bool start(const config::Config &cfg, DFHack::Plugin *plugin, std::string &err) 
     g_bind = bind_address;
     g_port = port;
     g_password = cfg.password;
+    g_host_name = clean_name(cfg.host_name);
+    if (g_host_name.empty())
+        g_host_name = "host";
     g_max_players = cfg.max_players > 0 ? cfg.max_players : 8;
     g_rejoin = std::chrono::minutes(std::max(0, cfg.rejoin_minutes));
     g_pause.set_policy(policy);
@@ -1788,7 +1792,7 @@ bool say(const std::string &text, std::string &err) {
         err = "not hosting";
         return false;
     }
-    handle_chat({0, "host", 0}, text);
+    handle_chat({0, g_host_name, 0}, text);
     return true;
 }
 
@@ -1800,7 +1804,7 @@ bool open_chat(DFHack::Plugin *plugin, std::string &err) {
     if (g_host_typing)
         return true;
     if (!chatscreen::show(
-            plugin, [](const std::string &line) { handle_chat({0, "host", 0}, line); },
+            plugin, [](const std::string &line) { handle_chat({0, g_host_name, 0}, line); },
             [] { g_host_typing = false; }, err))
         return false;
     g_host_typing = true;
@@ -1814,7 +1818,7 @@ void print_status(DFHack::color_ostream &out) {
         return;
     }
     auto cs = conns();
-    out.print("host: listening on {}:{} ({} player{}, max {}, {})\n", g_bind, g_port, cs.size(),
+    out.print("host: listening on {}:{} as '{}' ({} player{}, max {}, {})\n", g_bind, g_port, g_host_name, cs.size(),
               cs.size() == 1 ? "" : "s", g_max_players, g_password.empty() ? "NO password" : "password set");
     for (auto &c : cs) {
         out.print("  #{} {} from {}: {} frames, {} KB sent, {} textures sent ({} resent after changing); "
