@@ -3,3 +3,4 @@ build/
 .cache/
 dist/
 .vscode/
+__pycache__/
