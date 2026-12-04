@@ -54,7 +54,3 @@ if(DFPLEX_ASAN)
     target_compile_options(dfplex PRIVATE -fsanitize=address -fno-omit-frame-pointer -Wno-maybe-uninitialized)
     target_link_options(dfplex PRIVATE -fsanitize=address)
 endif()
-
-if(INSTALL_DATA_FILES)
-    install(DIRECTORY web/ DESTINATION ${DFHACK_DATA_DESTINATION}/data/dfplex/web)
-endif()

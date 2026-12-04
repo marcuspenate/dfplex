@@ -1,0 +1,36 @@
+#!/bin/sh
+# Packages the Linux build for players:
+#   dist/dfplex-VERSION-df53.17-linux64.tar.gz  hack/plugins/dfplex.plug.so (stripped),
+#                                               hack/scripts/gui/dfplex.lua, README-dfplex.txt, licenses
+#   dist/symbols-linux/VERSION/dfplex.plug.so   the same plugin unstripped (gdb, addr2line)
+# Usage: tools/package-linux [VERSION]   (default: git describe, e.g. 0.1.0 at tag v0.1.0)
+# The plugin comes from DFHack's install step, never the build tree: the built .so has an RPATH
+# into dfhack/build, the installed one $ORIGIN/.. like DFHack's own plugins.
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BUILD="$ROOT/../dfhack/build"
+VERSION="${1:-$(git -C "$ROOT" describe --tags --always --dirty | sed 's/^v//')}"
+ninja -C "$BUILD" dfplex >/dev/null
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cmake -DCMAKE_INSTALL_PREFIX="$stage/install" -P "$BUILD/plugins/external/dfplex/cmake_install.cmake" >/dev/null
+SO="$stage/install/hack/plugins/dfplex.plug.so"
+[ -f "$SO" ] || { echo "install step produced no $SO" >&2; exit 1; }
+readelf -d "$SO" | grep -q 'R.*PATH.*\$ORIGIN' || { echo "unexpected RPATH in $SO" >&2; exit 1; }
+
+sym="$ROOT/dist/symbols-linux/$VERSION"
+mkdir -p "$sym"
+command cp -f "$SO" "$sym/"
+
+pkg="$stage/pkg"
+mkdir -p "$pkg/hack/plugins" "$pkg/hack/scripts/gui"
+strip --strip-unneeded -o "$pkg/hack/plugins/dfplex.plug.so" "$SO"
+command cp -f "$stage/install/hack/scripts/gui/dfplex.lua" "$pkg/hack/scripts/gui/"
+command cp -f "$ROOT/packaging/linux/README-dfplex.txt" "$pkg/"
+command cp -f "$ROOT/LICENSE" "$pkg/LICENSE-dfplex.txt"
+command cp -f "$ROOT/LICENSE-original-dfplex.rst" "$pkg/"
+tgz="$ROOT/dist/dfplex-$VERSION-df53.17-linux64.tar.gz"
+mkdir -p "$ROOT/dist"
+tar -C "$pkg" --owner=0 --group=0 -czf "$tgz" .
+echo "$tgz"; tar -tvzf "$tgz"
+echo "symbols: $sym"

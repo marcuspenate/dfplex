@@ -1,10 +1,14 @@
 dfplex for Windows -- Dwarf Fortress 53.17 (Steam) + DFHack 53.17-r1
 =====================================================================
 
-Install: copy the "hack" folder from this zip into your Dwarf Fortress folder
-(next to "Dwarf Fortress.exe"), merging with the existing hack folder and
-replacing files if asked. DFHack 53.17-r1 must already be installed (e.g. the
-DFHack app on Steam).
+Install: DFHack 53.17-r1 must already be installed. Copy the "hack" folder from
+this zip into the folder that holds DFHack's own "hack" folder, merging the two
+and replacing files if asked:
+  - the DFHack app on Steam: ...\steamapps\common\DFHack\
+    (in Steam: right-click DFHack > Manage > Browse local files)
+  - DFHack installed by hand: your Dwarf Fortress folder, next to
+    "Dwarf Fortress.exe"
+dfplex.plug.dll must end up next to DFHack's other plugins in hack\plugins.
 
 Join a game: press Ctrl-Shift-M (the DFPlex window, from the title screen too),
 fill in the host's address (a name or an IP address), your name and the
@@ -42,7 +46,8 @@ IF IT CRASHES -- please send these BEFORE starting DF again:
      "Dwarf Fortress.exe" at the time of the crash, and copy its text (it has
      "Faulting module name" and "Fault offset").
   3. What you were doing when it crashed (joining, moving, opening a menu,
-     leaving, ...).
+     leaving, ...), and which dfplex you have (the name of the zip).
+Bugs: https://github.com/marcuspenate/dfplex/issues
 
 Windows can join games. Hosting with per-player menus is not supported on
 Windows yet; the host runs DF on Linux. Floor edges/shadows may draw slightly
