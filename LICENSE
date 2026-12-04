@@ -1,9 +1,4 @@
-DFPlex for Dwarf Fortress 53.x
-
-This is a port of DFPlex (https://github.com/white-rabbit-dfplex/dfplex) by
-white-rabbit, which is a DFHack plugin distributed under the Zlib license.
-This port is distributed under the same license. It is an altered version of
-the original and is marked as such.
+zlib License
 
 This software is provided 'as-is', without any express or implied
 warranty. In no event will the authors be held liable for any damages
@@ -20,5 +15,3 @@ freely, subject to the following restrictions:
 2. Altered source versions must be plainly marked as such, and must not be
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
-
-The original DFPlex/DFHack license text is kept in LICENSE-original-dfplex.rst.

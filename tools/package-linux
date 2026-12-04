@@ -28,7 +28,7 @@ strip --strip-unneeded -o "$pkg/hack/plugins/dfplex.plug.so" "$SO"
 command cp -f "$stage/install/hack/scripts/gui/dfplex.lua" "$pkg/hack/scripts/gui/"
 command cp -f "$ROOT/packaging/linux/README-dfplex.txt" "$pkg/"
 command cp -f "$ROOT/LICENSE" "$pkg/LICENSE-dfplex.txt"
-command cp -f "$ROOT/LICENSE-original-dfplex.rst" "$pkg/"
+command cp -f "$ROOT/docs/LICENSE-original-dfplex.rst" "$pkg/"
 tgz="$ROOT/dist/dfplex-$VERSION-df53.17-linux64.tar.gz"
 mkdir -p "$ROOT/dist"
 tar -C "$pkg" --owner=0 --group=0 -czf "$tgz" .

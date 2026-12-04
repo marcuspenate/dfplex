@@ -23,7 +23,7 @@ command cp -f "$DLL" "$stage/hack/plugins/"
 command cp -f "$ROOT/scripts/gui/dfplex.lua" "$stage/hack/scripts/gui/"
 command cp -f "$ROOT/packaging/windows/README-dfplex.txt" "$stage/"
 command cp -f "$ROOT/LICENSE" "$stage/LICENSE-dfplex.txt"
-command cp -f "$ROOT/LICENSE-original-dfplex.rst" "$stage/"
+command cp -f "$ROOT/docs/LICENSE-original-dfplex.rst" "$stage/"
 zip="$ROOT/dist/dfplex-$VERSION-df53.17-win64.zip"
 rm -f "$zip"
 (cd "$stage" && zip -qr "$zip" .)

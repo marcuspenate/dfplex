@@ -178,6 +178,7 @@ DFPlex did.
 - [DFHack](https://github.com/DFHack/dfhack) and its contributors.
 - [cpp-httplib](https://github.com/yhirose/cpp-httplib) by yhirose (MIT), bundled in `third_party/`.
 
-dfplex is under the Zlib license like the original DFPlex: see `LICENSE` and
-`LICENSE-original-dfplex.rst`. Dwarf Fortress is by Bay 12 Games; dfplex is not affiliated
+dfplex is a port of DFPlex to DF 53, rewritten for its new interface, and is distributed
+under the same Zlib license (`LICENSE`). The original DFPlex/DFHack license text is in
+`docs/LICENSE-original-dfplex.rst`. Dwarf Fortress is by Bay 12 Games; dfplex is not affiliated
 with Bay 12 Games or Kitfox Games.
