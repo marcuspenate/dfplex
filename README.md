@@ -52,7 +52,14 @@ view on the minimap.*
 
 ## Installing
 
-Download the package for your system from the
+**Steam Workshop:** subscribe to
+[dfplex on the Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3850865879),
+start Dwarf Fortress with DFHack and press **Ctrl-Shift-M**. When DFHack starts, the mod copies
+the plugin into DFHack's `hack/plugins` folder and loads it, replacing a dfplex installed by
+hand; nothing has to be added to a world. `dfplex-install` in the DFHack console shows what it
+did. If DFHack has been updated and dfplex not yet, it installs nothing, and Ctrl-Shift-M says so.
+
+**By hand:** download the package for your system from the
 [releases](https://github.com/marcuspenate/dfplex/releases). Unpack its `hack` folder into the
 folder that holds DFHack's own `hack` folder, merging the two:
 
@@ -168,7 +175,7 @@ then copy `STAGE/hack` over the DFHack folder.
 
 Windows builds are cross-compiled with MSVC under Wine in DFHack's own build container:
 `tools/build-win64`, then `tools/package-win64`. `tools/package-linux` makes the Linux
-package. `docs/DESIGN.md` explains how dfplex works, and `docs/ORIGINAL.md` how the original
+package, and `tools/package-workshop` the Steam Workshop mod from the two packages. `docs/DESIGN.md` explains how dfplex works, and `docs/ORIGINAL.md` how the original
 DFPlex did.
 
 ## Credits and license

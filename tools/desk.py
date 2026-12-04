@@ -9,7 +9,8 @@
       click [left|right|middle]    down [BUTTON]    up [BUTTON]
       sleep SECONDS      shot NAME OUT.png      sh 'SHELL COMMAND'
 
-NAME is host, client or client2 (the dwarfort running from df-dev, df-client, df-client2).
+NAME is host, client, client2 or steam (the dwarfort running from df-dev, df-client, df-client2,
+or the Steam install).
 The mouse is a virtual absolute pointer made with /dev/uinput, which KWin treats as a real
 one: it moves the desktop's pointer, and DF gets real SDL mouse events (map clicks and drags
 work, unlike pushing SDL events or setting DF's mouse fields from Lua). One `run` is one
@@ -25,7 +26,8 @@ import tempfile
 import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-GAMES = {"host": "df-dev", "client": "df-client", "client2": "df-client2"}
+GAMES = {"host": "df-dev", "client": "df-client", "client2": "df-client2",
+         "steam": os.path.expanduser("~/.local/share/Steam/steamapps/common/Dwarf Fortress")}
 
 # ---- X11 (XWayland): find DF windows and where their contents are on the desktop ----------
 
