@@ -1,0 +1,51 @@
+#!/bin/sh
+# Builds the Steam Workshop mod from the release packages in dist/, so the Workshop and GitHub
+# ship the same binaries:
+#   dist/workshop/dfplex/  info.txt, preview.png, licenses,
+#                          plugin/linux64/dfplex.plug.so, plugin/win64/dfplex.plug.dll,
+#                          plugin/manifest.txt (dfplex and DFHack versions),
+#                          scripts_modinstalled/dfplex-install.lua (copies the plugin into
+#                          DFHack's hack/plugins when DFHack starts), scripts_modinstalled/gui/dfplex.lua
+# Usage: tools/package-workshop [VERSION]   (default: the newest tag, e.g. 0.1.0)
+# Publishing: copy dist/workshop/dfplex into "<DF folder>/mods/mod_upload/", start DF, Mods,
+# Publish. After the first upload DF appends [STEAM_FILE_ID:N] to the uploaded info.txt: put N
+# into packaging/workshop/steam-file-id so later uploads update that item instead of making a new one.
+set -e
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="${1:-$(git -C "$ROOT" describe --tags --abbrev=0 | sed 's/^v//')}"
+DFHACK_CMAKE="$ROOT/../dfhack/CMakeLists.txt"
+DF_VERSION=$(sed -n 's/^set(DF_VERSION "\(.*\)")/\1/p' "$DFHACK_CMAKE")
+DFHACK_VERSION="$DF_VERSION-$(sed -n 's/^set(DFHACK_RELEASE "\(.*\)")/\1/p' "$DFHACK_CMAKE")"
+TGZ="$ROOT/dist/dfplex-$VERSION-df$DF_VERSION-linux64.tar.gz"
+ZIP="$ROOT/dist/dfplex-$VERSION-df$DF_VERSION-win64.zip"
+for f in "$TGZ" "$ZIP"; do
+  [ -f "$f" ] || { echo "missing $f (make it with tools/package-linux / tools/package-win64)" >&2; exit 1; }
+done
+NUMERIC=$(echo "$VERSION" | awk -F. '{ printf "%d", $1*10000 + $2*100 + $3 }') # 0.1.0 -> 100
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+tar -C "$stage" -xzf "$TGZ"
+unzip -q "$ZIP" hack/plugins/dfplex.plug.dll -d "$stage"
+# both plugins must have been built for the DFHack version the manifest promises
+for p in "$stage/hack/plugins/dfplex.plug.so" "$stage/hack/plugins/dfplex.plug.dll"; do
+  strings "$p" | grep -qx "$DFHACK_VERSION" || { echo "$p is not built for DFHack $DFHACK_VERSION" >&2; exit 1; }
+done
+
+mod="$ROOT/dist/workshop/dfplex"
+rm -rf "$mod"
+mkdir -p "$mod/plugin/linux64" "$mod/plugin/win64" "$mod/scripts_modinstalled/gui"
+command cp -f "$stage/hack/plugins/dfplex.plug.so" "$mod/plugin/linux64/"
+command cp -f "$stage/hack/plugins/dfplex.plug.dll" "$mod/plugin/win64/"
+printf 'version=%s\ndfhack=%s\n' "$VERSION" "$DFHACK_VERSION" > "$mod/plugin/manifest.txt"
+command cp -f "$stage/hack/scripts/gui/dfplex.lua" "$mod/scripts_modinstalled/gui/"
+command cp -f "$ROOT/packaging/workshop/scripts_modinstalled/dfplex-install.lua" "$mod/scripts_modinstalled/"
+command cp -f "$stage/LICENSE-dfplex.txt" "$stage/LICENSE-original-dfplex.rst" "$mod/"
+sed -e "s/@VERSION@/$VERSION/g" -e "s/@NUMERIC_VERSION@/$NUMERIC/g" \
+    -e "s/@DF_VERSION@/$DF_VERSION/g" -e "s/@DFHACK_VERSION@/$DFHACK_VERSION/g" \
+    "$ROOT/packaging/workshop/info.txt.in" > "$mod/info.txt"
+if [ -s "$ROOT/packaging/workshop/steam-file-id" ]; then
+  printf '[STEAM_FILE_ID:%s]\n' "$(tr -dc 0-9 < "$ROOT/packaging/workshop/steam-file-id")" >> "$mod/info.txt"
+fi
+python3 "$ROOT/tools/workshop-preview.py" "$mod/preview.png"
+echo "$mod"; (cd "$mod" && find . -type f | sort | xargs ls -l | awk '{ print $5, $9 }')
