@@ -44,6 +44,8 @@ command cp -f "$stage/LICENSE-dfplex.txt" "$stage/LICENSE-original-dfplex.rst" "
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@NUMERIC_VERSION@/$NUMERIC/g" \
     -e "s/@DF_VERSION@/$DF_VERSION/g" -e "s/@DFHACK_VERSION@/$DFHACK_VERSION/g" \
     "$ROOT/packaging/workshop/info.txt.in" > "$mod/info.txt"
+# DF ends a tag's value at the first ':', so values must not contain one (no "https://")
+if grep -n '^\[[A-Z_]*:.*:' "$mod/info.txt" >&2; then echo "info.txt: a value above contains ':'" >&2; exit 1; fi
 if [ -s "$ROOT/packaging/workshop/steam-file-id" ]; then
   printf '[STEAM_FILE_ID:%s]\n' "$(tr -dc 0-9 < "$ROOT/packaging/workshop/steam-file-id")" >> "$mod/info.txt"
 fi

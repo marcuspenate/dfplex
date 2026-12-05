@@ -54,3 +54,4 @@ Windows yet; the host runs DF on Linux. Floor edges/shadows may draw slightly
 differently on Windows.
 
 Port: TCP 8765 on the host. License: Zlib (port of DFPlex by white-rabbit).
+Original DFPlex: https://www.bay12forums.com/smf/index.php?topic=176070.0

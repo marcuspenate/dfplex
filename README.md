@@ -7,7 +7,8 @@ one person can be setting up a stockpile while another designates a mine and a t
 dwarf's thoughts.
 
 dfplex is a DFHack plugin. It brings back [DFPlex](https://github.com/white-rabbit-dfplex/dfplex)
-by white-rabbit, which did this for DF 0.47, rewritten for the Steam version's new interface.
+by white-rabbit ([original Bay 12 Forums thread](https://www.bay12forums.com/smf/index.php?topic=176070.0)), which did this for DF 0.47, rewritten for
+the Steam version's new interface.
 
 ![The host reads a dwarf's sheet while a second player marks plants to gather; each sees the other](docs/img/two-players.png)
 
@@ -180,8 +181,8 @@ DFPlex did.
 
 ## Credits and license
 
-- [DFPlex](https://github.com/white-rabbit-dfplex/dfplex) by white-rabbit: the idea, and how it
-  worked in DF 0.47.
+- [DFPlex](https://github.com/white-rabbit-dfplex/dfplex) by white-rabbit
+  ([Bay 12 Forums thread](https://www.bay12forums.com/smf/index.php?topic=176070.0)): the idea, and how it worked in DF 0.47.
 - [DFHack](https://github.com/DFHack/dfhack) and its contributors.
 - [cpp-httplib](https://github.com/yhirose/cpp-httplib) by yhirose (MIT), bundled in `third_party/`.
 

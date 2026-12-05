@@ -56,3 +56,4 @@ of the archive), and what you were doing (joining, opening a menu, leaving,
 Bugs: https://github.com/marcuspenate/dfplex/issues
 
 License: Zlib (port of DFPlex by white-rabbit).
+Original DFPlex: https://www.bay12forums.com/smf/index.php?topic=176070.0
