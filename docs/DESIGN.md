@@ -63,6 +63,17 @@ tree), `enabler` mouse fields (`mouse_lbut/rbut/mbut`, `*_down`, `*_lift`, `trac
 map zoom and grid size (host's; per-player sizes are a later milestone, as in DFPlex's
 `grid_resize`).
 
+The map hover box ("oak", a dwarf's name) comes from the global `ui_look_list`, which DF
+fills in `viewscreen_dwarfmodest::logic()`: with no big panel open and the mouse over the
+map, it calls its look function (0x1679720) for the tile under the mouse when that tile
+changes and every 500 ms, storing `main_interface.last_hover_m`/`last_hover_click_update`.
+The render draws the box when `last_hover_m` is set and the list is not empty. `logic()`
+only runs for the host, so each player has their own list (`src/hover.h`), swapped in for
+their render pass, where dfplex applies the same rule with their mouse. The look function
+also prepares `world.viewport` for the player's camera, so it is prepared again for the
+host's after the passes. Verified: a pinned player hover over a dwarf shows "name,
+profession / floor" in the player's frame only; the host's list stays empty.
+
 Dangling game pointers: units/buildings/jobs/items referenced from a stashed state may be
 freed while it is swapped out (DF only cleans the live copy). On swap-in, menus whose
 target object no longer exists must be closed/cleared before DF touches them. Start with the

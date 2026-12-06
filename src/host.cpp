@@ -11,6 +11,7 @@
 #include "config.h"
 #include "frame.h"
 #include "gpsconst.h"
+#include "hover.h"
 #include "hud.h"
 #include "pausepolicy.h"
 #include "presence.h"
@@ -127,6 +128,7 @@ struct Conn {
         int8_t tracking = 0, lbut_down = 0, rbut_down = 0, mbut_down = 0;
     } mouse;
     int32_t pin_x = -1, pin_y = -1; // dev: hover held here regardless of their client (-1: off)
+    hover::List look; // what is under their mouse (DF's ui_look_list), live during their pass
     Clock::time_point last_pass{};
     std::atomic<int> idle_frames{0}; // consecutive captured frames the writer found unchanged
     bool dirty = false;              // input applied since this player's last render pass
@@ -1012,6 +1014,7 @@ void drop_ui(uistate::State &ui) {
 }
 
 void drop_ui(Conn &c) {
+    hover::release(c.look);
     c.screens.destroy();
     drop_ui(c.ui);
 }
@@ -1328,6 +1331,7 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
 
     HostInputState host_input;
     host_input.save();
+    bool looked = false; // DF's look function ran for someone: world.viewport is theirs
     // everyone's cursor, for drawing in each other's views (players' are updated in their pass)
     auto all_cursors = [&] {
         std::vector<presence::Cursor> v{g_host_cursor};
@@ -1352,6 +1356,7 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
         if (auto fixed = uivalid::repair(c->refs); !fixed.empty())
             c->last_repair = fixed;
         apply_mouse(c->mouse); // for hover highlighting in the render
+        hover::swap(c->look);  // their hover list is live (the host's waits in c->look)
         steer_camera(c->steer, c->id);
         c->cursor = presence::current(c->id, c->name, c->id);
         c->intent = presence::current_intent(c->cursor);
@@ -1372,6 +1377,7 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
                 gps->precise_mouse_y = g_dump_mouse_y * gps->tile_pixel_y + gps->tile_pixel_y / 2;
                 enabler->tracking_on = 1;
             }
+            looked |= hover::update(); // the hover box: what is under their mouse
             render_next(curtick);
             dm->widgets.render(curtick);
             if (g_dump_viewport > 0 && g_dumped_viewports.insert(c->id).second)
@@ -1413,6 +1419,7 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
             gps->viewport_zoom_factor = host_input.zoom; // players cannot change the shared zoom
         gps->main_thread_requesting_reshape = host_input.reshape;
         uivalid::capture(c->refs); // player state is live and valid here
+        hover::swap(c->look);      // the host's hover list is live again
         if (own_screen) {
             swap_screens(*c);
             if (want_frame)
@@ -1424,6 +1431,8 @@ void render_player_passes(df::viewscreen_dwarfmodest *dm, uint32_t curtick, Rend
         ++c->passes;
     }
     host_input.restore();
+    if (looked)
+        hover::restore_map_view();
 }
 
 bool g_in_pass = false;
@@ -1899,6 +1908,7 @@ void update() {
                 keep = c->keep_state;
             }
             c->screens.destroy();
+            hover::release(c->look);
             std::vector<Parked> replaced;
             if (keep && !c->ui.empty() && g_rejoin.count() > 0) {
                 Parked p;

@@ -15,6 +15,7 @@ set(DFPLEX_SOURCES
     src/devtools.cpp
     src/codec.cpp
     src/host.cpp
+    src/hover.cpp
     src/client.cpp
     src/window.cpp
     src/config.cpp
