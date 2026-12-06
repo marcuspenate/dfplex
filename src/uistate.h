@@ -12,6 +12,8 @@
 // running DF's own constructor at the live address (with the resident state stashed aside),
 // never by copying another player's state. See docs/DESIGN.md.
 
+#include "popups.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -48,6 +50,9 @@ struct State {
     std::vector<uint8_t> mm;
     uintptr_t mm_tex = 0; // DFHack handle of the texture `mm` draws into (0: DF's own)
     ViewGlobals view;
+    // DF's pop-up announcements (world.status.popups, with the text box and portrait DF shows
+    // the front one with): each player reads and closes their own (popups.h).
+    popups::Own popups;
 
     bool empty() const { return !mi; }
 };
@@ -64,7 +69,8 @@ bool can_operate(std::string &err);
 // startup) and returns it stashed. The camera starts where the resident player's is.
 bool create(State &out, std::string &err);
 
-// Exchanges the live UI state with `stashed`. Afterwards `stashed` holds what was live.
+// Exchanges the live UI state (and pop-up queue) with `stashed`. Afterwards `stashed` holds
+// what was live.
 void exchange(State &stashed);
 
 // Destroys a stashed state with DF's own destructor.

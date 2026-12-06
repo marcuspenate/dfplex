@@ -371,8 +371,21 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      players' warnings after the host had closed it. Verified: tester and p3 with the same
      stockpile open each see the other named on an orange panel, the host (closed) not.
    - Popups (measured 2026-11-23): DF's popup announcements live in world.status.popups and
-     are drawn from there, so every participant sees them and anyone's "Okay" dismisses them
-     for all -- shared on purpose. First-time help boxes (e.g. Work orders) and DF's help
+     are drawn from there, so every participant saw them and anyone's "Okay" dismissed them
+     for all; a host clicking "Okay" right away meant players never read them. Since
+     2026-12-05 each player has their own queue (src/popups.h), part of their UI state
+     (uistate::State::popups, exchanged with it): their list, plus the text box
+     (world.status.mega_text) and portrait (mega_portrait_hfid) DF prepares for the front
+     one. DF's own code shows and closes the live queue, so a player's "Okay" deletes their
+     copy and DF prepares their next. Each frame, pop-ups the game added to the host's queue
+     are copied into every player's (kept places too); a new player starts with copies of
+     the host's. DF's "Okay" handler (@0x1394eb1) deletes the text box's words, which
+     DFHack's MTB_clean only forgets, so dfplex deletes them itself before preparing a
+     copy's text box. Verified: host and player each work through their own queue (two
+     pop-ups, Okay on either side leaves the other's); a later pop-up reaches both; one
+     arriving while a player is away waits for their rejoin; a new player gets what is up;
+     at 182x68; stopping hosting with a kept queue. A pop-up caused by the host's own input
+     is copied to players too (it cannot be told apart from the game's). First-time help boxes (e.g. Work orders) and DF's help
      guide are per player (their main_interface) and never stop the game when a player opens
      them. DF does stop the game while the *live* interface has its options screen open,
      which while the game runs is the host's: so the host reading the help guide froze every

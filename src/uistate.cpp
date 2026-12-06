@@ -344,10 +344,13 @@ bool create(State &out, std::string &err) {
     out.view.cur_textbox = nullptr;
     out.view.follow_unit = out.view.follow_item = -1;
     std::fill(std::begin(out.view.selection_rect), std::end(out.view.selection_rect), -30000);
+    out.popups.copy_live();
     return true;
 }
 
-void exchange(State &stashed) {
+namespace {
+// Everything but the pop-up queue (destroy() swaps a state in only to run DF's destructor).
+void exchange_ui(State &stashed) {
     auto *a = static_cast<uint8_t *>(static_cast<void *>(live()));
     auto *b = static_cast<uint8_t *>(stashed.mi.get());
     std::swap_ranges(a, a + kMiSize, b);
@@ -362,6 +365,12 @@ void exchange(State &stashed) {
     write_view(stashed.view);
     stashed.view = mine;
 }
+} // namespace
+
+void exchange(State &stashed) {
+    exchange_ui(stashed);
+    popups::exchange(stashed.popups);
+}
 
 bool destroy(State &stashed, std::string &err) {
     if (stashed.empty())
@@ -371,7 +380,7 @@ bool destroy(State &stashed, std::string &err) {
     if (!native::resolve(err))
         return false;
     // run DF's destructor on these bytes at the address they belong to
-    exchange(stashed);
+    exchange_ui(stashed);
     native::fns().main_interface_dtor(live());
     std::memcpy(static_cast<void *>(live()), stashed.mi.get(), kMiSize);
     if (stashed.br && live_br()) {
@@ -388,6 +397,7 @@ bool destroy(State &stashed, std::string &err) {
     stashed.br.reset();
     stashed.mm.clear();
     stashed.mm_tex = 0;
+    stashed.popups = popups::Own();
     return true;
 }
 

@@ -12,6 +12,7 @@
 #include "frame.h"
 #include "gpsconst.h"
 #include "hover.h"
+#include "popups.h"
 #include "hud.h"
 #include "pausepolicy.h"
 #include "presence.h"
@@ -1248,6 +1249,22 @@ void maintain_screens(Conn &c) {
     }
 }
 
+// Pop-ups the game added to the host's queue go to every player, including players whose
+// place is kept for a rejoin (simulation thread, host's state live; every frame, so that a
+// new player's copy of the queue and what counts as new agree).
+void share_popups(const std::vector<std::shared_ptr<Conn>> &cs) {
+    std::vector<popups::Own *> lists;
+    for (auto &c : cs)
+        if (!c->ui.empty())
+            lists.push_back(&c->ui.popups);
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (auto &p : g_parked)
+        lists.push_back(&p.ui.popups);
+    if (popups::share_new(lists) > 0)
+        for (auto &c : cs)
+            c->dirty = true; // show it now, even in a paused game
+}
+
 // Applies each player's queued input to their own UI state. Runs from plugin_onupdate, between
 // DF frames -- DF ignores input fed to the fortress screen while it is inside render_things().
 void apply_player_inputs() {
@@ -2031,6 +2048,7 @@ void update() {
     if (DFHack::World::isFortressMode() && DFHack::Core::getInstance().isMapLoaded())
         steer_camera(g_host_steer, 0); // the host's own /follow, /goto (its state is live here)
     auto cs = conns();
+    share_popups(cs);
     if (cs.empty())
         return;
     // players without a UI state: their own from before (rejoin), or a new one once a fortress is up
