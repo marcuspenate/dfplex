@@ -1,9 +1,9 @@
 #pragma once
 // Texture-id tables inside gps that DF's renderer reads directly (floor edges, shadows,
-// fog, ...; layout generated from DF's g_src/graphics.h into gen/gps_layout.h). DF fills them
-// when a world's graphics load, so a client on its title screen has none: the host sends its
-// values once per connection and the client writes them translated, restoring its own
-// values on disconnect.
+// shallow water, fog...; DF's Linux and Windows layouts are generated from DF's
+// g_src/graphics.h into gen/gps_layout.h). DF fills them when a world's graphics load, so a
+// client on its title screen has none: the host sends its values once per connection and
+// the client writes them translated, restoring its own values on disconnect.
 
 #include <cstdint>
 #include <vector>

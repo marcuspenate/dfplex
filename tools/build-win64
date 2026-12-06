@@ -3,6 +3,8 @@
 # (ghcr.io/dfhack/build-env:master), like dfhack/build/build-win64-from-linux.sh, but:
 #   - also mounts this dfplex tree at its own absolute path, so the
 #     dfhack/plugins/external/dfplex symlink resolves inside the container;
+#   - builds dfplex as the only external plugin (the local plugins/external/CMakeLists.txt
+#     may list others, such as Linux-only ones, whose folders the container can't see);
 #   - skips the docs.
 # Output: dfhack/build/win64-cross/output (copy over a Windows DF install).
 #
@@ -16,11 +18,14 @@ cross="$dfhack/build/win64-cross"
 jobs=$(nproc)
 
 mkdir -p "$cross/output" "$cross/pdb" "$cross/ccache"
+external="$cross/external-CMakeLists.txt"
+echo 'add_subdirectory(dfplex)' > "$external"
 
 exec docker run --rm -i \
     -v "$dfhack":/src \
     -v "$cross":/src/build \
     -v "$dfplex":"$dfplex" \
+    -v "$external":/src/plugins/external/CMakeLists.txt:ro \
     -e BUILDER_UID="$(id -u)" \
     -e CCACHE_DIR=/src/build/ccache \
     --name dfhack-win-dfplex \

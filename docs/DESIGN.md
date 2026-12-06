@@ -207,8 +207,15 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
      string, so the DLL alone drops into a stock Steam DFHack 53.17-r1
      (`dist/dfplex-win64-53.17-r1.zip`). Not yet run on Windows. On Windows dfplex can join;
      hosting player UIs needs the Windows addresses of `main_interface`'s
-     constructor/destructor (not done), and the gps texture constant tables
-     (`gen/gps_layout.h`, Linux layout) are skipped.
+     constructor/destructor (not done).
+   - gps texture constant tables on Windows (2026-12-05): `tools/gen_gps_layout.sh` also
+     compiles `g_src/graphics.h` with MSVC (`cl.exe` in DFHack's build container, `/DWIN32`
+     as DF's Windows build) and writes both layouts into `gen/gps_layout.h`. graphicst is
+     308744 bytes there (309568 on Linux); 91 tables sit 824 bytes earlier, 2 sit 828
+     earlier. Before this, Windows clients skipped the tables, so shallow water (levels 1-6,
+     `underwater_*_texpos`), floor edges and shadows were missing or wrong for them. Both
+     layouts list the same tables in the same order (static_assert), since the host sends
+     values in its order and the client writes them with its own offsets.
    - event logs (`dfplex HH:MM:SS ...` lines in stderr.log): host logs connections, refusals
      with reason (client protocol/texture base on mismatch), joins, UI-state creation and
      departures (cause, duration, traffic); client logs each connection step, window/zoom

@@ -5,12 +5,14 @@
 
 namespace dfplex::gen {
 
-constexpr size_t kGraphicstSize = 309568;
-
 // Texture-id tables in gps that DF's renderer reads directly. Each is a contiguous array
-// of 'count' integers of 'elem' bytes (texture ids) at 'offset' inside graphicst.
+// of 'count' integers of 'elem' bytes (texture ids) at 'offset' inside graphicst. Both
+// platforms list the same tables in the same order.
 struct GpsTexposTable { const char *name; size_t offset; size_t count; size_t elem; };
 
+// DF's Linux build (g++)
+namespace linux64 {
+constexpr size_t kGraphicstSize = 309568;
 constexpr GpsTexposTable kGpsTexposTables[] = {
     {"custom_grass_edge_texpos", 220448, 288, 4},
     {"dirt_floor_texpos", 221744, 36, 4},
@@ -106,5 +108,112 @@ constexpr GpsTexposTable kGpsTexposTables[] = {
     {"wall_shadow_straight_s", 249940, 1, 4},
     {"wall_shadow_straight_w", 249944, 1, 4},
 };
+} // namespace linux64
+
+// DF's Windows build (MSVC)
+namespace win64 {
+constexpr size_t kGraphicstSize = 308744;
+constexpr GpsTexposTable kGpsTexposTables[] = {
+    {"custom_grass_edge_texpos", 219624, 288, 4},
+    {"dirt_floor_texpos", 220920, 36, 4},
+    {"grass_texpos", 219480, 36, 4},
+    {"ramp_shadow_on_floor_e_of_corner_nw", 249260, 1, 4},
+    {"ramp_shadow_on_floor_e_of_corner_sw", 249228, 1, 4},
+    {"ramp_shadow_on_floor_e_of_w", 249244, 1, 4},
+    {"ramp_shadow_on_floor_ne_of_corner_sw", 249208, 1, 4},
+    {"ramp_shadow_on_floor_n_of_corner_se", 249196, 1, 4},
+    {"ramp_shadow_on_floor_n_of_corner_sw", 249204, 1, 4},
+    {"ramp_shadow_on_floor_n_of_s", 249200, 1, 4},
+    {"ramp_shadow_on_floor_nw_of_corner_se", 249192, 1, 4},
+    {"ramp_shadow_on_floor_se_of_corner_nw", 249284, 1, 4},
+    {"ramp_shadow_on_floor_s_of_corner_ne", 249272, 1, 4},
+    {"ramp_shadow_on_floor_s_of_corner_nw", 249280, 1, 4},
+    {"ramp_shadow_on_floor_s_of_n", 249276, 1, 4},
+    {"ramp_shadow_on_floor_sw_of_corner_ne", 249268, 1, 4},
+    {"ramp_shadow_on_floor_w_of_corner_ne", 249248, 1, 4},
+    {"ramp_shadow_on_floor_w_of_corner_se", 249216, 1, 4},
+    {"ramp_shadow_on_floor_w_of_e", 249232, 1, 4},
+    {"ramp_shadow_on_ramp_corner_ne_e_tri_heavy", 249308, 1, 4},
+    {"ramp_shadow_on_ramp_corner_ne_e_tri_light", 249304, 1, 4},
+    {"ramp_shadow_on_ramp_corner_ne_n_tri_heavy", 249316, 1, 4},
+    {"ramp_shadow_on_ramp_corner_ne_n_tri_light", 249312, 1, 4},
+    {"ramp_shadow_on_ramp_corner_nw_n_tri_heavy", 249300, 1, 4},
+    {"ramp_shadow_on_ramp_corner_nw_n_tri_light", 249296, 1, 4},
+    {"ramp_shadow_on_ramp_corner_nw_w_tri_heavy", 249292, 1, 4},
+    {"ramp_shadow_on_ramp_corner_nw_w_tri_light", 249288, 1, 4},
+    {"ramp_shadow_on_ramp_corner_se_e_tri_heavy", 249340, 1, 4},
+    {"ramp_shadow_on_ramp_corner_se_e_tri_light", 249336, 1, 4},
+    {"ramp_shadow_on_ramp_corner_se_s_tri_heavy", 249348, 1, 4},
+    {"ramp_shadow_on_ramp_corner_se_s_tri_light", 249344, 1, 4},
+    {"ramp_shadow_on_ramp_corner_sw_s_tri_heavy", 249332, 1, 4},
+    {"ramp_shadow_on_ramp_corner_sw_s_tri_light", 249328, 1, 4},
+    {"ramp_shadow_on_ramp_corner_sw_w_tri_heavy", 249324, 1, 4},
+    {"ramp_shadow_on_ramp_corner_sw_w_tri_light", 249320, 1, 4},
+    {"ramp_shadow_on_ramp_e", 249236, 1, 4},
+    {"ramp_shadow_on_ramp_inside_corner_ne", 249252, 1, 4},
+    {"ramp_shadow_on_ramp_inside_corner_nw", 249256, 1, 4},
+    {"ramp_shadow_on_ramp_inside_corner_se", 249220, 1, 4},
+    {"ramp_shadow_on_ramp_inside_corner_sw", 249224, 1, 4},
+    {"ramp_shadow_on_ramp_n", 249264, 1, 4},
+    {"ramp_shadow_on_ramp_s", 249212, 1, 4},
+    {"ramp_shadow_on_ramp_w", 249240, 1, 4},
+    {"stone_floor_texpos", 220776, 36, 4},
+    {"texpos_fire", 221328, 4, 4},
+    {"texpos_floor_pebbles", 222140, 36, 4},
+    {"texpos_floor_sand", 221420, 36, 4},
+    {"texpos_floor_sand_black", 221852, 36, 4},
+    {"texpos_floor_sand_red", 221996, 36, 4},
+    {"texpos_floor_sand_white", 221708, 36, 4},
+    {"texpos_floor_sand_yellow", 221564, 36, 4},
+    {"texpos_ramp_down_arrow", 225772, 1, 4},
+    {"texpos_ramp_up_arrow", 225768, 1, 4},
+    {"texpos_scaffold_underside_stone", 2216, 1, 4},
+    {"texpos_scaffold_underside_wood", 2184, 1, 4},
+    {"texpos_tree_core_shadow", 225712, 9, 4},
+    {"texpos_tree_core_trunk", 225676, 9, 4},
+    {"texpos_world_cirrus", 279560, 9, 4},
+    {"texpos_world_cumulus_med", 279556, 1, 4},
+    {"texpos_world_cumulus_multi", 279552, 1, 4},
+    {"texpos_world_cumulus_nimbus", 279516, 9, 4},
+    {"texpos_world_fog_mist", 279604, 1, 4},
+    {"texpos_world_fog_normal", 279600, 1, 4},
+    {"texpos_world_fog_thick", 279596, 1, 4},
+    {"texpos_world_stratus_alto", 279480, 9, 4},
+    {"texpos_world_stratus_nimbus", 279408, 9, 4},
+    {"texpos_world_stratus_proper", 279444, 9, 4},
+    {"undermagma_edge_texpos", 221228, 9, 4},
+    {"undermagma_label_texpos", 221160, 8, 4},
+    {"undermagma_texpos", 221096, 8, 4},
+    {"underwater_edge_texpos", 221192, 9, 4},
+    {"underwater_label_texpos", 221128, 8, 4},
+    {"underwater_texpos", 221064, 8, 4},
+    {"wall_shadow_corner_ne", 249164, 1, 4},
+    {"wall_shadow_corner_nw", 249160, 1, 4},
+    {"wall_shadow_corner_se", 249172, 1, 4},
+    {"wall_shadow_corner_sw", 249168, 1, 4},
+    {"wall_shadow_end_wall_e", 249188, 1, 4},
+    {"wall_shadow_end_wall_n", 249176, 1, 4},
+    {"wall_shadow_end_wall_s", 249180, 1, 4},
+    {"wall_shadow_end_wall_w", 249184, 1, 4},
+    {"wall_shadow_near_e_open_ne", 249152, 1, 4},
+    {"wall_shadow_near_e_open_se", 249156, 1, 4},
+    {"wall_shadow_near_n_open_ne", 249132, 1, 4},
+    {"wall_shadow_near_n_open_nw", 249128, 1, 4},
+    {"wall_shadow_near_s_open_se", 249140, 1, 4},
+    {"wall_shadow_near_s_open_sw", 249136, 1, 4},
+    {"wall_shadow_near_w_open_nw", 249144, 1, 4},
+    {"wall_shadow_near_w_open_sw", 249148, 1, 4},
+    {"wall_shadow_straight_e", 249124, 1, 4},
+    {"wall_shadow_straight_n", 249112, 1, 4},
+    {"wall_shadow_straight_s", 249116, 1, 4},
+    {"wall_shadow_straight_w", 249120, 1, 4},
+};
+} // namespace win64
+
+#ifdef _WIN32
+namespace native = win64;
+#else
+namespace native = linux64;
+#endif
 
 } // namespace dfplex::gen

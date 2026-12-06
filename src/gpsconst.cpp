@@ -7,28 +7,41 @@
 #include "df/graphic.h"
 
 #include <cstring>
+#include <iterator>
 
 using df::global::gps;
 
 namespace dfplex::gpsconst {
 
-#ifdef _WIN32
-// gen/gps_layout.h holds offsets for the Linux build of DF (GCC layout, 8-byte long). Windows
-// lays out graphicst differently, so a Windows client leaves these tables alone (floor edges
-// and shadows may then draw imperfectly). TODO: generate a Windows table.
-std::vector<int64_t> read() { return {}; }
-void write(const std::vector<int64_t> &) {}
-void write_translated(const std::vector<int64_t> &, textures::Map &) {}
-} // namespace dfplex::gpsconst
-#else
-static_assert(sizeof(df::graphic) == gen::kGraphicstSize,
+// The host sends its table values in its own platform's table order and the client writes
+// them with its own layout: both platforms must list the same tables, in the same order,
+// with the same counts (only offsets and element sizes may differ).
+namespace {
+constexpr bool same_text(const char *a, const char *b) {
+    while (*a && *a == *b)
+        ++a, ++b;
+    return *a == *b;
+}
+constexpr bool platforms_agree() {
+    constexpr auto &l = gen::linux64::kGpsTexposTables;
+    constexpr auto &w = gen::win64::kGpsTexposTables;
+    if (std::size(l) != std::size(w))
+        return false;
+    for (size_t i = 0; i < std::size(l); ++i)
+        if (!same_text(l[i].name, w[i].name) || l[i].count != w[i].count)
+            return false;
+    return true;
+}
+} // namespace
+static_assert(platforms_agree(), "gen/gps_layout.h: Linux and Windows tables differ; regenerate it");
+static_assert(sizeof(df::graphic) == gen::native::kGraphicstSize,
               "DFHack's df::graphic and DF's graphicst disagree on size; regenerate gen/gps_layout.h");
 
 namespace {
 uint8_t *base() { return reinterpret_cast<uint8_t *>(gps); }
 
 template <class Fn> void for_each_entry(Fn &&fn) {
-    for (auto &t : gen::kGpsTexposTables)
+    for (auto &t : gen::native::kGpsTexposTables)
         for (size_t i = 0; i < t.count; ++i)
             fn(base() + t.offset + i * t.elem, t.elem);
 }
@@ -60,4 +73,3 @@ void write(const std::vector<int64_t> &values) { write_impl(values, nullptr); }
 void write_translated(const std::vector<int64_t> &values, textures::Map &map) { write_impl(values, &map); }
 
 } // namespace dfplex::gpsconst
-#endif // _WIN32

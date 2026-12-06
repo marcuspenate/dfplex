@@ -132,7 +132,6 @@ password, and prefer a LAN or a VPN over opening the port to the internet.
 
 - Windows can join but not host.
 - One DF/DFHack version per release; DF updates need a new dfplex.
-- Floor edges and shadows can draw slightly differently on Windows.
 
 ## Reporting bugs and crashes
 
