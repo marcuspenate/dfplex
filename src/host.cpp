@@ -59,6 +59,7 @@
 #  include <windows.h>
 #else
 #  include <dlfcn.h>
+#  include <elf.h>
 #endif
 #include <atomic>
 #include <chrono>
@@ -911,15 +912,70 @@ std::string texture_message(Conn &c, const std::vector<int64_t> &ids) {
 // DFHack caches focus strings per viewscreen pointer until its next update tick. Every player
 // shares the host's viewscreen_dwarfmodest, so after swapping UI states that cache would answer
 // for the wrong player (DFHack's overlay uses it to pick which widgets render and take input).
-// Gui::clearFocusStringCache is not exported by stock DFHack 53.17-r1 (DFHack patch pending);
-// call it when available.
+// Gui::clearFocusStringCache is not exported by stock DFHack 53.17-r1 (DFHack PR #6054
+// pending), but the Linux libdfhack.so keeps its full symbol table, where it is a local symbol:
+// found there when dlsym cannot. Without it, overlays render for the wrong player's menus and
+// throw (one error aborts every overlay of that frame: they flicker).
+#ifndef _WIN32
+// Address of local function `name` in the loaded shared object containing `inside`, from the
+// file's .symtab (0 if the object has no symbol table or no such function).
+uintptr_t find_local_function(const void *inside, const char *name) {
+    Dl_info info{};
+    if (!dladdr(inside, &info) || !info.dli_fname || !info.dli_fbase)
+        return 0;
+    FILE *f = std::fopen(info.dli_fname, "rb");
+    if (!f)
+        return 0;
+    auto read_at = [&](uint64_t off, void *buf, size_t n) {
+        return std::fseek(f, long(off), SEEK_SET) == 0 && std::fread(buf, 1, n, f) == n;
+    };
+    uintptr_t found = 0;
+    Elf64_Ehdr eh{};
+    if (read_at(0, &eh, sizeof eh) && std::memcmp(eh.e_ident, ELFMAG, SELFMAG) == 0 &&
+        eh.e_ident[EI_CLASS] == ELFCLASS64 && eh.e_shentsize == sizeof(Elf64_Shdr)) {
+        std::vector<Elf64_Shdr> sh(eh.e_shnum);
+        if (read_at(eh.e_shoff, sh.data(), sh.size() * sizeof(Elf64_Shdr))) {
+            for (auto &sec : sh) {
+                if (sec.sh_type != SHT_SYMTAB || sec.sh_link >= sh.size() || sec.sh_entsize != sizeof(Elf64_Sym))
+                    continue;
+                auto &strs = sh[sec.sh_link];
+                std::vector<char> names(strs.sh_size + 1, 0);
+                std::vector<Elf64_Sym> syms(sec.sh_size / sizeof(Elf64_Sym));
+                if (!read_at(strs.sh_offset, names.data(), strs.sh_size) ||
+                    !read_at(sec.sh_offset, syms.data(), syms.size() * sizeof(Elf64_Sym)))
+                    break;
+                for (auto &sym : syms)
+                    if (ELF64_ST_TYPE(sym.st_info) == STT_FUNC && sym.st_value && sym.st_name < strs.sh_size &&
+                        std::strcmp(names.data() + sym.st_name, name) == 0) {
+                        found = reinterpret_cast<uintptr_t>(info.dli_fbase) + sym.st_value;
+                        break;
+                    }
+                break;
+            }
+        }
+    }
+    std::fclose(f);
+    return found;
+}
+#endif
+
 void clear_focus_cache() {
     using fn_t = void (*)();
 #ifdef _WIN32
     static fn_t fn = reinterpret_cast<fn_t>(
         GetProcAddress(GetModuleHandleA("dfhack.dll"), "?clearFocusStringCache@Gui@DFHack@@YAXXZ"));
 #else
-    static fn_t fn = reinterpret_cast<fn_t>(dlsym(RTLD_DEFAULT, "_ZN6DFHack3Gui21clearFocusStringCacheEv"));
+    static fn_t fn = [] {
+        const char *sym = "_ZN6DFHack3Gui21clearFocusStringCacheEv";
+        if (auto exported = reinterpret_cast<fn_t>(dlsym(RTLD_DEFAULT, sym)))
+            return exported;
+        using focus_fn = std::vector<std::string> (*)(df::viewscreen *);
+        auto in_dfhack = reinterpret_cast<const void *>(static_cast<focus_fn>(&DFHack::Gui::getFocusStrings));
+        auto local = reinterpret_cast<fn_t>(find_local_function(in_dfhack, sym));
+        log_event(local ? "DFHack's focus-string cache: found its (unexported) clear function"
+                        : "DFHack's focus-string cache cannot be cleared: overlays may follow the wrong player");
+        return local;
+    }();
 #endif
     if (fn)
         fn();

@@ -132,9 +132,6 @@ password, and prefer a LAN or a VPN over opening the port to the internet.
 
 - Windows can join but not host.
 - One DF/DFHack version per release; DF updates need a new dfplex.
-- On the stock DFHack build, DFHack's own overlay widgets in a player's view can sometimes
-  follow what the host's screen shows. DFHack lacks an export dfplex needs for this:
-  `patches/dfhack-export-clearFocusStringCache.patch`, being proposed upstream.
 - Floor edges and shadows can draw slightly differently on Windows.
 
 ## Reporting bugs and crashes

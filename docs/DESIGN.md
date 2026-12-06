@@ -169,9 +169,16 @@ Later idea (not scheduled): **zero-install browser viewer** -- same protocol, a 
    repaired on swap-in (client's stockpile panel closes cleanly when the host deletes the
    stockpile); 20 s with the game running: host 100 fps / 49 gfps, client ~30 captures/s,
    only changed frames sent.
-   Needs DFHack to export `Gui::clearFocusStringCache` (one-word patch applied to the local
-   DFHack build, `patches/dfhack-export-clearFocusStringCache.patch`; to be proposed upstream). Without it, DFHack's per-viewscreen focus-string
-   cache answers for the host during player passes (overlay widgets/input routing).
+   Needs DFHack's `Gui::clearFocusStringCache`. Stock DFHack 53.17-r1 does not export it
+   (`patches/dfhack-export-clearFocusStringCache.patch`, DFHack PR #6054), but its Linux
+   `libdfhack.so` keeps a full symbol table with the function as a local symbol: dfplex finds
+   it there (dladdr on a DFHack export for the load base, then `.symtab`). Without it,
+   DFHack's per-viewscreen focus-string cache answers for whoever looked first in that tick:
+   overlay widgets render for the wrong participant's menus and throw (orders.lua,
+   sort.lua...), and one error aborts every overlay of that frame, so they flicker.
+   Verified (2026-12-05) with clearing off: a client on the map showed the host's work-order
+   overlay in 24 of 30 frames; with the `.symtab` lookup (same address as the export), 0 of
+   30, and a client on work orders kept its own in 30 of 30.
 4. **Hardening** -- in progress.
    DONE (2026-11-22):
    - client matches the host's window size and zoom automatically on join (resizes its own
