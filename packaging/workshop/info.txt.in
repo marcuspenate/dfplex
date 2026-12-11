@@ -11,4 +11,4 @@
 [STEAM_TAG:dfhack]
 [STEAM_TAG:Multiplayer]
 [STEAM_TAG:Co-op]
-[STEAM_CHANGELOG:@VERSION@ for DF @DF_VERSION@ and DFHack @DFHACK_VERSION@. The description now has how-to-play instructions and links the original DFPlex thread.]
+[STEAM_CHANGELOG:@VERSION@ for DF @DF_VERSION@ and DFHack @DFHACK_VERSION@. Players now see the hover box (what is under their mouse). DFHack overlays no longer flicker for players moving through menus. Windows players now see shallow water, floor edges and shadows. Each player now gets DF's pop-up messages and closes their own.]
